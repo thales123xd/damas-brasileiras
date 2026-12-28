@@ -1,0 +1,195 @@
+# Damas Brasil — Damas Brasileiras Online
+
+Site completo de **damas brasileiras (64 casas)** com regras oficiais, captura obrigatória e Lei da Maioria. Feito em **HTML, CSS e JavaScript puros** (sem frameworks e sem dependências npm), com:
+
+- **2 jogadores no mesmo dispositivo** (partida local)
+- **Contra a CPU** em 3 níveis (Fácil, Médio, Difícil) e escolha de cor
+- **Online por link de convite** (salas com código de 5 caracteres, relógio autoritativo no servidor, reconexão, proposta de empate, revanche com troca de cores e vitória por desconexão)
+- Relógio (5, 10, 15, 30 min ou sem limite), sons, animações, destaques de captura, desfazer, histórico de lances e **download da partida em PGN/PDN**
+
+---
+
+## Como rodar
+
+Requisitos: **Node.js 18 ou superior** (sem `npm install`, o projeto não usa dependências).
+
+```bash
+npm start
+# servidor em http://localhost:3000
+```
+
+Ou diretamente:
+
+```bash
+node server.js
+```
+
+Para os testes automatizados (motor de regras, IA e servidor online):
+
+```bash
+npm test
+# 27 testes
+```
+
+### Jogar sem o servidor
+
+Abrindo `index.html` direto no navegador (ou hospedando só os arquivos estáticos), os modos **Local** e **Contra a CPU** funcionam normalmente. O modo **Online** precisa do `server.js` (HTTP + WebSocket na mesma porta), pois é ele que controla salas, lances e relógios.
+
+### Variáveis de ambiente do servidor
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `PORT` | `3000` | Porta HTTP/WebSocket |
+| `HOST` | `0.0.0.0` | Interface de escuta |
+| `CLAIM_MS` | `8000` | Tempo (ms) de desconexão até o adversário poder encerrar a partida por abandono |
+| `MIN_TIME_CONTROL` | `60` | Tempo mínimo aceito (segundos) para o relógio de uma sala |
+
+---
+
+## Regras implementadas
+
+- Tabuleiro 8×8, 12 peças por lado em casas escuras; **as brancas começam**.
+- Peças (homens) andam uma casa na diagonal **para frente** e **capturam para frente e para trás**.
+- **Captura obrigatória**: havendo captura, ela deve ser feita.
+- **Lei da Maioria**: entre todas as capturas possíveis, é obrigatório escolher uma que capture o **maior número de peças**. Homens e damas valem igualmente para a contagem.
+- Capturas múltiplas são feitas em sequência, e a peça deve completar todos os saltos da sequência escolhida.
+- **Dama (dama voadora)**: ao parar na última fileira (coroação), a peça vira dama e passa a deslizar qualquer número de casas na diagonal, capturando a distância com aterrissagem em qualquer casa livre após a peça capturada. Um homem que apenas **atravessa** a fileira de coroação durante uma captura múltipla **não** é promovido.
+- **Fim de jogo**: vence quem capturar todas as peças adversárias ou deixar o adversário sem lances legais; também há vitória por **tempo esgotado**, **desistência** e **abandono online**.
+- **Empates**:
+  - Três repetições da mesma posição;
+  - 20 lances de cada lado só com damas, sem captura nem movimento de homem;
+  - Finais regulamentares: dama contra dama (após 2 lances de cada lado); 2 damas contra 1 dama; 2 damas contra 2 damas; 2 damas contra dama + homem; dama + homem contra 1 dama; dama + homem contra dama + homem; e dama sozinha na diagonal longa contra 3 damas, 2 damas + homem ou dama + 2 homens (após 5 lances de cada lado);
+  - Acordo mútuo (online).
+
+A validação das regras fica em `js/engine.js`, usado igualmente pelo navegador, pelo Web Worker da CPU e pelo servidor.
+
+---
+
+## Modos de jogo
+
+### Partida local
+Dois jogadores alternam lances no mesmo tabuleiro. O relógio corre para o lado da vez. A opção **Desistir** pergunta qual lado abandona.
+
+### Contra a CPU
+- **Fácil**: joga rápido, com imprecisão proposital.
+- **Médio**: busca mais profunda (limite de ~0,65 s).
+- **Difícil**: busca mais profunda e estável (limite de ~1,5 s).
+
+A IA roda em um **Web Worker** (`js/ai-worker.js`) quando a página é servida por HTTP, mantendo a interface fluida; se o Worker não estiver disponível, a mesma busca roda na thread principal. Você pode escolher jogar de Brancas (começa) ou Pretas (a CPU abre). **Desfazer** volta ao estado anterior ao seu último lance (desfazendo também a resposta da CPU).
+
+### Online por link
+1. Escolha o tempo e clique em **Criar sala e convidar**.
+2. Compartilhe o link (`http://seu-endereco/?sala=CODIGO`) ou o código de 5 caracteres.
+3. Quem entrar pelo link ou digitar o código nasce com as **pretas**; quem criou joga de **brancas**.
+4. Durante a partida: **Propor empate** (o adversário aceita ou recusa), **Desistir**, **Sair da sala** (pede confirmação) e **Baixar PGN**.
+5. Se um jogador cair, o outro vê o aviso e o botão de encerrar por desconexão é liberado após 8 s. Recarregar a página **reconecta automaticamente** à mesma sala (token guardado em `sessionStorage`).
+6. Ao final, **Pedir revanche** reinicia a partida com as cores trocadas.
+
+O servidor é a autoridade sobre lances, relógios, empates e resultado: ele valida cada lance com o mesmo motor de regras e transmite o estado oficial aos dois clientes.
+
+> Para jogar online com outras pessoas pela internet, publique o projeto em qualquer hospedagem que rode Node.js com suporte a WebSocket (Render, Railway, Fly.io etc.) ou use um túnel — veja **Hospedagem gratuita** abaixo. Atrás de HTTPS, o app usa `wss://` automaticamente e o link de convite usa o domínio atual. As salas ficam em memória: reiniciar o servidor encerra as partidas em andamento.
+
+---
+
+## Hospedagem gratuita
+
+O site é um único processo Node.js sem dependências e já está pronto para qualquer PaaS: escuta em `0.0.0.0:$PORT`, expõe `GET /health` e encerra com `SIGTERM`. O arquivo `render.yaml` incluído configura tudo automaticamente.
+
+| Opção | O que dá de graça | Pegadinha | Precisa de cartão? |
+| --- | --- | --- | --- |
+| **Render** (recomendado) | Web service com WebSocket, HTTPS e domínio `*.onrender.com`; 750 h/mês | Dorme após 15 min sem tráfego de entrada; acorda em ~1 min (salas em memória se perdem) | Não |
+| **Railway** | US$ 5/mês de uso (dá ~1 mês de um serviço pequeno), HTTPS e domínio `*.up.railway.app` | Dorme após 5–10 min sem tráfego de saída; quando o crédito acaba, o serviço para até o próximo ciclo | Não |
+| **Cloudflare Tunnel** (temporário) | Link público HTTPS na hora, direto do seu PC, sem conta | Só funciona enquanto o PC e o processo estiverem ligados | Não |
+| **GitHub Pages / Netlify / Cloudflare Pages** (estático) | Hospedagem estática gratuita e sempre no ar | **Não roda WebSocket**: só Local e CPU funcionam; o Online fica indisponível | Não |
+
+### Render — passo a passo
+
+1. Crie uma conta em <https://render.com> (pode entrar com GitHub) e um repositório no GitHub com o conteúdo desta pasta.
+2. No painel do Render: **New → Blueprint** e selecione o repositório. O Render lê o `render.yaml` e cria o serviço `damas-brasil` no plano **free**.
+   - Alternativa sem Blueprint: **New → Web Service**, runtime Node, build `npm install --omit=dev`, start `npm start`, health check `/health`.
+3. Aguarde o deploy e use a URL gerada (ex.: `https://damas-brasil.onrender.com`). É essa URL que vai no link de convite.
+
+Sem Git instalado na máquina: instale com `winget install --id Git.Git -e`, ou envie os arquivos pelo botão **Add file → Upload files** do GitHub. O GitHub não aceita upload de pastas vazias; envie a pasta `js/`, `css/` e os arquivos da raiz.
+
+### Railway — passo a passo
+
+1. Crie uma conta em <https://railway.com> e instale a CLI: `npm i -g @railway/cli`.
+2. Na pasta do projeto: `railway login`, `railway init` e `railway up`. O Railway detecta o `package.json` e usa `npm start` (não precisa de Git).
+3. Gere o domínio público em **Settings → Networking → Generate Domain**.
+
+### Cloudflare Tunnel — link público imediato (sem conta)
+
+Com o servidor local rodando (`npm start`), em outro terminal:
+
+```bash
+winget install --id Cloudflare.cloudflared -e
+cloudflared tunnel --url http://localhost:3000
+```
+
+O `cloudflared` mostra uma URL `https://algo.trycloudflare.com` — compartilhe o link `https://algo.trycloudflare.com/?sala=CODIGO`. Funciona enquanto o PC estiver ligado; cada execução gera uma URL nova.
+
+> Todas as opções acima falam WebSocket nativamente na mesma porta HTTPS do site, então o modo Online funciona sem configuração extra.
+
+---
+
+## PGN / PDN
+
+O botão **Baixar PGN** (disponível no painel de ações e no modal de fim de partida) gera um arquivo `.pgn` no formato PDN (Portable Draughts Notation), por exemplo:
+
+```pgn
+[Event "Damas Brasil — Partida local"]
+[Site "Damas Brasil"]
+[Date "2026.12.28"]
+[Round "-"]
+[White "Brancas"]
+[Black "Pretas"]
+[Result "1-0"]
+[GameType "26,W,8,8,A0,0"]
+[Variant "Damas Brasileiras"]
+[Rule "Captura obrigatoria; Lei da Maioria; dama voadora"]
+[TimeControl "600+0"]
+[Termination "Brancas vencem: Desistência"]
+
+1. c3-b4 b6-a5 2. b4-c5 d6xb4 3. a3xc5 1-0
+```
+
+Lances de captura usam `x` e incluem todas as casas de pouso (ex.: `h8xd4xa7`), o que torna cada lance inequívoco; a coroação é implícita quando um homem termina o lance na última fileira (ex.: `g7-h8`).
+
+---
+
+## Estrutura do projeto
+
+```
+damas-brasileiras/
+├── index.html          # marcação da página (home, jogo, modais)
+├── css/styles.css      # estilo responsivo (tema escuro + dourado)
+├── js/
+│   ├── engine.js       # regras oficiais (UMD: navegador, Worker e Node)
+│   ├── ai.js           # avaliação + busca alfa-beta com aprofundamento iterativo (UMD)
+│   ├── ai-worker.js    # Web Worker que executa a IA
+│   ├── audio.js        # efeitos sonoros via Web Audio API (sem arquivos externos)
+│   └── app.js          # interface: tabuleiro, relógios, CPU, online, modais, PGN
+├── server.js           # servidor HTTP estático + WebSocket (salas) sem dependências
+├── tests/
+│   ├── engine.test.js  # regras, promoção, maioria, empates, PDN
+│   ├── ai.test.js      # IA devolve lances legais e respeita limites de tempo
+│   └── server.test.js  # salas, lances, empates, desistência, revanche, reconexão, tempo
+└── package.json
+```
+
+### Protocolo online (resumo)
+
+- Endpoint WebSocket: `/ws` na mesma porta do HTTP.
+- Cliente → servidor: `create`, `join`, `move`, `resign`, `offer-draw`, `draw-response`, `rematch`, `claim`, `leave`, `ping`.
+- Servidor → cliente: `room-created`, `room-state`, `start`, `state`, `presence`, `draw-offer`, `draw-offer-sent`, `draw-declined`, `draw-declined-ack`, `rematch-offer`, `rematch-waiting`, `error`, `left`, `pong`.
+- Endpoint auxiliar `GET /health` para verificação de disponibilidade.
+- Salas expiram após 10 minutos sem jogadores conectados.
+
+---
+
+## Limitações conhecidas
+
+- As salas online são mantidas em memória no processo Node (sem banco de dados); reiniciar o servidor perde as partidas em andamento.
+- Não há contas de usuário nem espectadores: o acesso à partida se dá pelo link/código da sala.
+- O servidor não implementa TLS nem limite de taxa de requisições por conta própria; para produção, coloque-o atrás de um proxy reverso (HTTPS) e, se necessário, de um limitador.
+- O relógio não tem incremento por lance (tempo fixo por lado).

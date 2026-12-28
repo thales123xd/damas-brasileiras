@@ -1,0 +1,19 @@
+# Blueprint do Render — https://render.com/docs/blueprint-spec
+# Plano gratuito: 512 MB RAM, 0,1 CPU, dorme após 15 min sem tráfego de entrada
+# (acorda em ~1 min no próximo acesso; salas em memória são perdidas ao dormir).
+services:
+  - type: web
+    name: damas-brasil
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Tempo (ms) de desconexão até liberar o encerramento por abandono
+      - key: CLAIM_MS
+        value: "8000"

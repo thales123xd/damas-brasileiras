@@ -1,0 +1,15 @@
+{
+  "name": "damas-brasileiras",
+  "version": "1.0.0",
+  "description": "Damas brasileiras online — regras oficiais de 64 casas, captura obrigatória, Lei da Maioria, dama voadora, CPU em três níveis e partidas online por link.",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
