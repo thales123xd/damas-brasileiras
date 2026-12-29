@@ -102,7 +102,8 @@
       round: 0, movePending: false, clocks: null, drawOffer: null, rematchRequested: false,
       rematchOpponentRequested: false, rematchVotes: { w: false, b: false },
       connectedMap: { w: true, b: true }, opponentDisconnectedAt: null,
-      names: { w: null, b: null },
+      names: { w: null, b: null }, rated: false, origin: 'link', ratings: { w: null, b: null }, ratingChanges: null,
+      tournamentId: null, tournamentName: null, clubRetryTimer: null,
       reconnectAttempts: 0, pending: null, serverOffline: undefined, needsRejoin: false,
       reconnectTimer: null, lastDiscShown: null
     },
@@ -110,6 +111,11 @@
       token: null, running: false, result: null, error: null,
       progress: { done: 0, total: 0 }
     },
+    club: {
+      tab: 'ranking', data: null, ranking: null, seasons: null, tournaments: null,
+      loading: false, needsRefresh: false, error: null, challenges: [], sentChallenge: null
+    },
+    queue: { queued: false, joining: false, timeControl: 0, since: 0, position: 0, players: 0 },
     moveRatings: [],
     coach: { seq: 0, pending: false, last: null },
     gameId: 0,
@@ -321,11 +327,60 @@
 
     on('#accountBtn', 'click', function () { Sound.init(); showAccountModal({ mode: 'login' }); });
 
-    on('#brandLink', 'click', function (e) { e.preventDefault(); if (app.screen === 'home') window.scrollTo({ top: 0, behavior: 'smooth' }); else requestExitGame(); });
-    on('#navHome', 'click', function () { if (app.screen === 'home') window.scrollTo({ top: 0, behavior: 'smooth' }); else requestExitGame(); });
+    const goHome = function () {
+      if (app.screen === 'home') window.scrollTo({ top: 0, behavior: 'smooth' });
+      else if (app.screen === 'game') requestExitGame();
+      else exitToHome();
+    };
+    on('#brandLink', 'click', function (e) { e.preventDefault(); goHome(); });
+    on('#navHome', 'click', goHome);
+    on('#navClub', 'click', function () {
+      if (app.screen === 'game') requestExitGame();
+      else openClub();
+    });
     on('#navRules', 'click', showRulesModal);
     on('#heroRules', 'click', showRulesModal);
     on('#rulesMore', 'click', showRulesModal);
+    const homeScreen = $('#homeScreen');
+    if (homeScreen) homeScreen.addEventListener('click', function (e) {
+      const clubLink = e.target.closest('[data-open-club]');
+      if (clubLink) { openClub(clubLink.getAttribute('data-open-club') || 'ranking'); }
+    });
+    on('#btnMatchmaking', 'click', startMatchmaking);
+
+    const clubChip = $('#clubProfileChip');
+    if (clubChip) clubChip.addEventListener('click', function (e) {
+      const actEl = e.target.closest('[data-action]');
+      if (actEl) handleAction(actEl.getAttribute('data-action'), actEl);
+    });
+    const clubTabs = $('#clubTabs');
+    if (clubTabs) clubTabs.addEventListener('click', function (e) {
+      const tabBtn = e.target.closest('[data-club-tab]');
+      if (!tabBtn) return;
+      app.club.tab = tabBtn.getAttribute('data-club-tab');
+      Sound.init(); Sound.play('select');
+      renderClub();
+      refreshClubData(true);
+    });
+    const clubContent = $('#clubContent');
+    if (clubContent) {
+      clubContent.addEventListener('click', function (e) {
+        const actEl = e.target.closest('[data-action]');
+        if (actEl) handleAction(actEl.getAttribute('data-action'), actEl);
+      });
+      clubContent.addEventListener('submit', function (e) {
+        const form = e.target.closest('#friendForm');
+        if (!form) return;
+        e.preventDefault();
+        const inp = $('#friendNickInput');
+        const nick = inp ? inp.value.trim() : '';
+        if (!nick) { toast('Digite o apelido do jogador.', 'error'); return; }
+        if (!app.account.token) { showAccountModal({ mode: 'login', note: 'Entre na sua conta para adicionar amigos.' }); return; }
+        postClub('/api/friends/request', { nickname: nick }).then(function (data) {
+          if (data && data.ok && inp) inp.value = '';
+        });
+      });
+    }
 
     on('#heroPlayLocal', 'click', function () {
       Sound.init();
@@ -1241,11 +1296,13 @@
   // ------------------------------------------------------------------ iniciar/encerrar partidas
   function showScreen(name) {
     app.screen = name;
-    const home = $('#homeScreen'), game = $('#gameScreen');
+    const home = $('#homeScreen'), game = $('#gameScreen'), club = $('#clubScreen');
     if (home) home.hidden = name !== 'home';
     if (game) game.hidden = name !== 'game';
-    const navHome = $('#navHome'), navRules = $('#navRules');
+    if (club) club.hidden = name !== 'club';
+    const navHome = $('#navHome'), navClub = $('#navClub'), navRules = $('#navRules');
     if (navHome) navHome.classList.toggle('active', name === 'home');
+    if (navClub) navClub.classList.toggle('active', name === 'club');
     if (navRules) navRules.classList.remove('active');
   }
 
@@ -1392,7 +1449,12 @@
       name = color === 1 ? 'Brancas' : 'Pretas';
     }
     const subBase = app.mode === 'local' ? 'Jogador local' : colorNameCap(color);
-    const sub = subBase + capturedHtml;
+    let eloPart = '';
+    if (app.mode === 'online' && app.online.rated && app.online.ratings) {
+      const rating = app.online.ratings[colorToKey(color)];
+      if (rating) eloPart = ' · ELO ' + rating;
+    }
+    const sub = subBase + eloPart + capturedHtml;
     bar.innerHTML =
       '<div class="' + avClass + '" aria-hidden="true"></div>' +
       '<div class="player-meta"><span class="player-name">' + escapeHTML(name) + ' ' + tag + '</span><span class="player-sub">' + sub + '</span></div>' +
@@ -1447,7 +1509,11 @@
     if (badge) {
       let label = 'Partida local';
       if (app.mode === 'cpu') label = 'Contra a CPU · ' + LEVEL_NAMES[app.cpu.level];
-      else if (app.mode === 'online') label = 'Online por link';
+      else if (app.mode === 'online') {
+        const originLabels = { link: 'Online por link', matchmaking: 'Online · Ranqueada', challenge: 'Online · Desafio', tournament: 'Online · Torneio' };
+        label = originLabels[app.online.origin] || 'Online por link';
+        if (app.online.rated) label += ' (ELO)';
+      }
       setText(badge, label);
     }
     if (info) {
@@ -1455,7 +1521,8 @@
         info.hidden = false;
         info.innerHTML = 'Sala <strong>' + escapeHTML(app.online.roomCode) + '</strong> · ' +
           escapeHTML(formatTimeControl(currentTimeControlSeconds())) +
-          (app.online.round > 1 ? ' · Revanche ' + app.online.round : '');
+          (app.online.round > 1 ? ' · Revanche ' + app.online.round : '') +
+          (app.online.tournamentName ? ' · <strong>' + escapeHTML(app.online.tournamentName) + '</strong>' : '');
       } else {
         info.hidden = true;
         info.innerHTML = '';
@@ -1635,7 +1702,8 @@
     let again = '';
     if (app.mode === 'online') {
       const on = app.online;
-      if (on.rematchRequested) again = '<button class="btn primary" type="button" disabled>Revanche solicitada — aguardando…</button>';
+      if (on.tournamentId) again = '<div class="result-tourney-note">Partida de torneio — o resultado vale para a chave.</div>';
+      else if (on.rematchRequested) again = '<button class="btn primary" type="button" disabled>Revanche solicitada — aguardando…</button>';
       else if (on.rematchOpponentRequested) again = '<button class="btn primary" type="button" data-action="rematch" data-autofocus>Aceitar revanche</button>';
       else again = '<button class="btn primary" type="button" data-action="rematch" data-autofocus>Pedir revanche</button>';
     } else {
@@ -1645,11 +1713,23 @@
     const third = app.mode === 'online'
       ? '<button class="btn ghost" type="button" data-action="leave-room">Sair da sala</button>'
       : '<button class="btn ghost" type="button" data-action="go-home">Menu</button>';
+    let eloLine = '';
+    if (app.mode === 'online' && app.online.rated && app.online.ratingChanges) {
+      const myKey = colorToKey(app.online.myColor);
+      const ch = app.online.ratingChanges[myKey];
+      if (ch) {
+        const delta = Number(ch.delta) || 0;
+        eloLine = '<div class="result-elo ' + (delta > 0 ? 'up' : delta < 0 ? 'down' : '') + '">' +
+          '<span>ELO</span><strong>' + ch.ratingBefore + ' → ' + ch.ratingAfter + '</strong>' +
+          '<em>' + (delta > 0 ? '+' : '') + delta + '</em></div>';
+      }
+    }
     return '<div class="modal-head">' +
         '<div><span class="eyebrow">Partida encerrada · ' + E.resultString(r) + '</span><h2>' + escapeHTML(resultTitle()) + '</h2></div>' +
         '<button class="icon-close" type="button" data-modal-close aria-label="Fechar resultado">×</button>' +
       '</div>' +
       '<p class="modal-lead">' + escapeHTML(E.terminationLabel(r)) + '.</p>' +
+      eloLine +
       '<div class="modal-actions">' + again +
         '<button class="btn ghost" type="button" data-action="open-analysis">' + escapeHTML(analysisButtonLabel()) + '</button>' +
         '<button class="btn ghost" type="button" data-action="download-pgn">Baixar PGN</button>' + third +
@@ -1801,17 +1881,30 @@
     if (app.screen === 'game' && app.game) {
       renderPlayers(); renderStatus(); renderActions(); renderBoardHighlights();
     }
+    if (app.account.token) {
+      ensureClubSocket();
+    } else {
+      app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
+      if (app.queue.queued || app.queue.joining) {
+        if (app.queue.queued) wsSend({ type: 'queue-leave' });
+        resetQueueState();
+      }
+      if (app.screen === 'club') { renderClub(); refreshClubData(); }
+    }
   }
 
   function accountModalHtml(opts) {
     const o = opts || {};
     if (app.account.token) {
       const nick = app.account.nickname || '';
+      const prof = app.club.data && app.club.data.profile;
+      const sub = prof ? ('ELO ' + prof.rating + ' · ' + prof.stats.games + ' partida' + (prof.stats.games === 1 ? '' : 's') + ' valendo ELO') : 'Conta salva no servidor';
       return '<div class="modal-head"><div><span class="eyebrow">Conta de jogador</span><h2>' + escapeHTML(nick) + '</h2></div>' +
           '<button class="icon-close" type="button" data-modal-close aria-label="Fechar">×</button></div>' +
         '<p class="modal-lead">Você está conectado. Seu apelido aparece para o adversário nas partidas online e nos arquivos PGN, e a conta fica salva no servidor do jogo.</p>' +
-        '<div class="account-badge"><span class="account-avatar">' + escapeHTML((nick || '?').slice(0, 1).toUpperCase()) + '</span><div><strong>' + escapeHTML(nick) + '</strong><small>Conta salva no servidor</small></div></div>' +
+        '<div class="account-badge"><span class="account-avatar">' + escapeHTML((nick || '?').slice(0, 1).toUpperCase()) + '</span><div><strong>' + escapeHTML(nick) + '</strong><small>' + escapeHTML(sub) + '</small></div></div>' +
         '<div class="confirm-actions"><button class="btn danger" type="button" data-action="account-logout">Sair da conta</button>' +
+          '<button class="btn outline" type="button" data-action="open-club">Abrir clube</button>' +
           '<button class="btn primary" type="button" data-modal-close data-autofocus>Continuar</button></div>';
     }
     const mode = o.mode === 'register' ? 'register' : 'login';
@@ -1942,6 +2035,7 @@
       on.serverOffline = true;
       markOnlineStatus('offline', 'Servidor offline — rode "npm start" para jogar online');
       setOnlineButtons(null);
+      updateQueueUI();
     };
     const timer = setTimeout(fail, 3500);
     fetch('/health', { cache: 'no-store' }).then(function (r) {
@@ -1953,6 +2047,11 @@
         on.serverOffline = false;
         markOnlineStatus('online', 'Servidor online — pronto para jogar');
         setOnlineButtons(on.pending ? (on.pending === 'create' ? { create: true } : { join: true }) : null);
+        updateQueueUI();
+        if (app.account.token) {
+          ensureClubSocket();
+          if (app.screen === 'club') refreshClubData(true);
+        }
       } else fail();
     }).catch(function () { clearTimeout(timer); fail(); });
   }
@@ -1979,6 +2078,9 @@
         if (settled) return;
         settled = true; clearTimeout(timer); on.connectPromise = null;
         on.connected = true; on.reconnectAttempts = 0;
+        if (app.account.token) {
+          try { ws.send(JSON.stringify({ type: 'auth', token: app.account.token })); } catch (e) {}
+        }
         if (on.needsRejoin && on.roomCode && on.token) {
           on.needsRejoin = false;
           try {
@@ -2005,13 +2107,25 @@
     if (on.ws !== ws) return;
     on.ws = null; on.connected = false; on.connectPromise = null;
     if (on.pending) { on.pending = null; setOnlineButtons(null); }
+    if (app.queue.queued || app.queue.joining) {
+      resetQueueState();
+      toast('Conexão perdida. Você saiu da fila ranqueada.', 'error', 3200);
+    }
     if (ev && ev.code === 4001) {
       resetOnlineClientState(true);
       toast('Esta sala foi aberta em outra aba ou aparelho. Conexão encerrada.', 'error', 5000);
       if (app.mode === 'online') exitToHome();
       return;
     }
-    if (!on.roomCode || !on.token || on.status === 'idle') return;
+    if (!on.roomCode || !on.token || on.status === 'idle') {
+      if (app.account.token && accountServerAvailable() && !on.clubRetryTimer) {
+        on.clubRetryTimer = setTimeout(function () {
+          on.clubRetryTimer = null;
+          if (app.account.token && !on.ws && !on.serverOffline) checkServerAvailability();
+        }, 4000);
+      }
+      return;
+    }
     on.needsRejoin = true;
     scheduleReconnect();
   }
@@ -2048,6 +2162,8 @@
     on.clocks = null; on.drawOffer = null; on.rematchRequested = false; on.rematchOpponentRequested = false;
     on.connectedMap = { w: true, b: true }; on.opponentDisconnectedAt = null; on.round = 0;
     on.names = { w: null, b: null };
+    on.rated = false; on.origin = 'link'; on.ratings = { w: null, b: null }; on.ratingChanges = null;
+    on.tournamentId = null; on.tournamentName = null;
     on.lastDiscShown = null; on.rematchVotes = { w: false, b: false };
     clearOnlineSession();
     setOnlineButtons(null);
@@ -2194,12 +2310,18 @@
   function onRoomStart(msg) {
     const on = app.online;
     on.pending = null; setOnlineButtons(null);
+    if (app.queue.queued || app.queue.joining) resetQueueState();
+    app.club.challenges = [];
+    app.club.sentChallenge = null;
     const wasRematch = !!msg.rematch;
     on.roomCode = msg.code; on.token = msg.token;
     on.myColor = keyToColor(msg.yourColor);
     on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
     if (msg.names) on.names = msg.names;
     else if (msg.yourColor === 'w') on.names = { w: on.names.w || null, b: on.names.b || null };
+    on.rated = !!msg.rated; on.origin = msg.origin || 'link'; on.ratings = msg.ratings || { w: null, b: null };
+    on.tournamentId = msg.tournamentId || null; on.tournamentName = msg.tournamentName || null;
+    on.ratingChanges = null;
     on.status = 'playing'; on.clocks = msg.clocks || null; on.movePending = false; on.drawOffer = null;
     on.rematchRequested = false; on.rematchOpponentRequested = false;
     on.connectedMap = msg.connected || { w: true, b: true };
@@ -2216,6 +2338,9 @@
     on.myColor = keyToColor(msg.yourColor);
     on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
     on.names = msg.names || { w: null, b: null };
+    on.rated = !!msg.rated; on.origin = msg.origin || 'link'; on.ratings = msg.ratings || { w: null, b: null };
+    on.tournamentId = msg.tournamentId || null; on.tournamentName = msg.tournamentName || null;
+    on.ratingChanges = msg.ratingChanges || null;
     on.status = msg.status === 'finished' ? 'finished' : 'playing';
     on.clocks = msg.clocks || null; on.drawOffer = msg.drawOffer || null; on.movePending = false;
     on.rematchRequested = false; on.rematchOpponentRequested = false;
@@ -2237,6 +2362,12 @@
     on.clocks = msg.clocks || on.clocks;
     if (msg.connected) on.connectedMap = msg.connected;
     if (msg.names) on.names = msg.names;
+    if (msg.ratings) on.ratings = msg.ratings;
+    if (msg.rated !== undefined) on.rated = !!msg.rated;
+    if (msg.origin) on.origin = msg.origin;
+    if (msg.tournamentId !== undefined) on.tournamentId = msg.tournamentId || null;
+    if (msg.tournamentName !== undefined) on.tournamentName = msg.tournamentName || null;
+    if (msg.ratingChanges) on.ratingChanges = msg.ratingChanges;
     on.drawOffer = msg.drawOffer || null;
     on.movePending = false;
     if (msg.state && msg.state.status !== 'playing') on.status = 'finished';
@@ -2282,6 +2413,12 @@
     toast(msg.message || 'Não foi possível concluir a ação.', 'error', 3800);
     if (on.pending) { on.pending = null; setOnlineButtons(null); }
     on.movePending = false;
+    if (app.queue.joining) { app.queue.joining = false; updateQueueUI(); }
+    if (app.queue.queued && (code === 'fila-indisponivel' || code === 'ja-em-partida' || code === 'ja-em-torneio')) resetQueueState();
+    if (code === 'desafio-expirado' || code === 'desafio-invalido' || code === 'jogador-offline' || code === 'nao-e-amigo' || code === 'nao-autenticado') {
+      if (app.modal && app.modal.kind === 'challenge') closeModal(false);
+      if (app.account.token) refreshClubData(true);
+    }
     if (code === 'adversario-offline' || code === 'partida-em-andamento') {
       on.rematchRequested = false;
       refreshResultModal();
@@ -2351,6 +2488,50 @@
         break;
       case 'left': break;
       case 'error': onServerError(msg); break;
+      case 'auth-ok':
+        if (app.account.token) refreshClubData(true);
+        break;
+      case 'presence-update': onPresenceUpdate(msg); break;
+      case 'friend-request':
+        toast((msg.from || 'Alguém') + ' quer ser seu amigo.', 'info', 3800);
+        Sound.play('notify');
+        refreshClubData(true);
+        break;
+      case 'friend-accepted':
+        toast((msg.by || 'Seu amigo') + ' aceitou seu pedido de amizade.', 'success', 3400);
+        Sound.play('notify');
+        refreshClubData(true);
+        break;
+      case 'friend-declined':
+        toast((msg.by || 'Seu amigo') + ' recusou seu pedido de amizade.', 'info', 3200);
+        refreshClubData(true);
+        break;
+      case 'club-update':
+        if (app.account.token) refreshClubData(true);
+        break;
+      case 'challenge': onChallengeReceived(msg); break;
+      case 'challenge-sent': onChallengeSent(msg); break;
+      case 'challenge-declined':
+        toast((msg.by || 'Seu amigo') + ' recusou o desafio.', 'info', 3200);
+        if (app.club.sentChallenge && msg.id === app.club.sentChallenge.id) app.club.sentChallenge = null;
+        if (app.screen === 'club') renderClub();
+        break;
+      case 'challenge-expired':
+        app.club.challenges = (app.club.challenges || []).filter(function (c) { return c.id !== msg.id; });
+        if (app.club.sentChallenge && msg.id === app.club.sentChallenge.id) app.club.sentChallenge = null;
+        if (app.modal && app.modal.kind === 'challenge' && app.modal.challengeId === msg.id) closeModal(false);
+        if (app.screen === 'club') renderClub();
+        if (app.screen !== 'game') maybeShowNextChallenge();
+        break;
+      case 'challenge-cancelled':
+        if (app.club.sentChallenge && msg.id === app.club.sentChallenge.id) app.club.sentChallenge = null;
+        if (app.screen === 'club') renderClub();
+        break;
+      case 'challenge-answered':
+        if (msg.accepted !== true) { refreshClubData(true); }
+        break;
+      case 'queue-state': onQueueState(msg); break;
+      case 'tournament-update': onTournamentUpdate(msg); break;
       default: break;
     }
   }
@@ -2436,6 +2617,592 @@
       ta.remove();
       return ok;
     } catch (e) { return false; }
+  }
+
+  // ------------------------------------------------------------------ clube: dados, ranking, amigos, torneios e fila
+  const MODE_LABELS = { link: 'Sala por link', matchmaking: 'Ranqueada', challenge: 'Desafio', tournament: 'Torneio' };
+  const RESULT_LABELS = { win: 'Vitória', loss: 'Derrota', draw: 'Empate' };
+  const CLUB_TABS = ['ranking', 'seasons', 'friends', 'tournaments', 'profile'];
+
+  function formatDateOnly(ts) {
+    try { return new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }); }
+    catch (e) { return '—'; }
+  }
+  function formatDateTime(ts) {
+    try { return new Date(ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return '—'; }
+  }
+  function formatShortTime(seconds) {
+    const s = Number(seconds) || 0;
+    if (s <= 0) return 'Sem limite';
+    if (TIME_LABELS[s]) return TIME_LABELS[s];
+    return Math.round(s / 60) + ' min';
+  }
+
+  function ensureClubSocket() {
+    if (!app.account.token || !accountServerAvailable() || app.online.serverOffline) return;
+    if (app.online.ws && app.online.ws.readyState === 1) {
+      wsSend({ type: 'auth', token: app.account.token });
+      return;
+    }
+    wsConnect().catch(function () { /* tenta de novo depois */ });
+  }
+
+  function postClub(pathname, body) {
+    return accountApi(pathname, Object.assign({ token: app.account.token }, body || {})).then(function (data) {
+      if (!data || !data.ok) {
+        toast((data && data.message) || 'Não foi possível concluir a ação.', 'error', 3600);
+        Sound.play('illegal');
+        if (data && data.code === 'nao-autenticado') {
+          clearAccountLocal();
+          app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
+          renderAccountUI();
+          renderClub();
+        }
+        return data;
+      }
+      Sound.play('notify');
+      if (data.message) toast(data.message, 'success', 3000);
+      refreshClubData(true);
+      return data;
+    }).catch(function () {
+      toast('Sem conexão com o servidor.', 'error', 3200);
+      return null;
+    });
+  }
+
+  function openClub(tab) {
+    Sound.init(); Sound.play('select');
+    if (tab && CLUB_TABS.indexOf(tab) >= 0) app.club.tab = tab;
+    if (CLUB_TABS.indexOf(app.club.tab) < 0) app.club.tab = 'ranking';
+    showScreen('club');
+    renderClub();
+    window.scrollTo(0, 0);
+    if (app.account.token) ensureClubSocket();
+    refreshClubData();
+  }
+
+  function refreshClubData(silent) {
+    if (!accountServerAvailable() || app.online.serverOffline) {
+      if (!silent) {
+        app.club.error = 'O clube precisa do servidor. Rode "npm start" e tente novamente.';
+        renderClub();
+      }
+      return;
+    }
+    if (app.club.loading) { app.club.needsRefresh = true; return; }
+    app.club.loading = true;
+    const token = app.account.token || null;
+    const reqs = [accountApi('/api/ranking'), accountApi('/api/seasons'), accountApi('/api/tournaments')];
+    if (token) reqs.push(accountApi('/api/club/me'));
+    if (!silent && app.screen === 'club') renderClub();
+    Promise.all(reqs).then(function (res) {
+      app.club.loading = false;
+      if ((app.account.token || null) !== token) { app.club.needsRefresh = false; return; }
+      const rank = res[0], seasons = res[1], tours = res[2], me = res[3];
+      if (rank && rank.ok) app.club.ranking = rank.ranking;
+      if (seasons && seasons.ok) app.club.seasons = { current: seasons.current, past: seasons.past };
+      if (tours && tours.ok) app.club.tournaments = tours.tournaments;
+      if (token) {
+        if (me && me.ok) {
+          app.club.data = me;
+          const local = (app.club.challenges || []).filter(function (c) { return c && c.expiresAt > Date.now(); });
+          const merged = local.slice();
+          (me.challenges || []).forEach(function (c) {
+            if (!merged.some(function (x) { return x.id === c.id; })) merged.push(c);
+          });
+          app.club.challenges = merged;
+          if (app.club.sentChallenge && app.club.sentChallenge.expiresAt <= Date.now()) app.club.sentChallenge = null;
+          app.club.error = null;
+        } else if (me && me.code === 'nao-autenticado') {
+          clearAccountLocal();
+          app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
+          app.club.error = null;
+          toast('Sessão expirada. Entre novamente.', 'error', 3400);
+        } else if (!app.club.ranking) {
+          app.club.error = (me && me.message) || 'Não foi possível carregar os dados do clube.';
+        }
+      } else {
+        app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
+        app.club.error = null;
+      }
+      renderClub();
+      if (app.club.needsRefresh) {
+        app.club.needsRefresh = false;
+        refreshClubData(true);
+        return;
+      }
+      if (app.club.challenges.length && app.screen !== 'game' && !app.queue.queued) maybeShowNextChallenge();
+    }).catch(function () {
+      app.club.loading = false; app.club.needsRefresh = false;
+      if (!app.club.ranking) app.club.error = 'Sem conexão com o servidor.';
+      renderClub();
+    });
+  }
+
+  function clubLoadingHtml(text) {
+    return '<div class="panel club-empty"><div class="waiting-pulse"><i></i>' + escapeHTML(text || 'Carregando dados do clube…') + '</div></div>';
+  }
+  function clubLoginPrompt(message) {
+    return '<div class="panel club-panel club-login-prompt"><span class="eyebrow">Conta de jogador</span><h2>Entre para participar do clube</h2>' +
+      '<p class="club-muted">' + escapeHTML(message) + '</p>' +
+      '<button class="btn primary" type="button" data-action="club-login">Entrar ou criar conta</button></div>';
+  }
+
+  function renderClubChip() {
+    const el = $('#clubProfileChip');
+    if (!el) return;
+    if (!app.account.token) {
+      el.innerHTML = '<button class="btn primary sm" type="button" data-action="club-login">Entrar ou criar conta</button>';
+      return;
+    }
+    const p = app.club.data && app.club.data.profile;
+    const nick = (p && p.nickname) || app.account.nickname || '';
+    const sub = p ? ('ELO ' + p.rating + (p.rank ? ' · #' + p.rank + ' no ranking' : '')) : 'Carregando perfil…';
+    el.innerHTML = '<span class="account-avatar">' + escapeHTML(nick.slice(0, 1).toUpperCase()) + '</span>' +
+      '<div><strong>' + escapeHTML(nick) + '</strong><small>' + escapeHTML(sub) + '</small></div>';
+  }
+
+  function clubRankingHtml() {
+    const rows = app.club.ranking;
+    if (!rows) return clubLoadingHtml();
+    let html = '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Ranking global</span><h2>Melhores jogadores</h2>' +
+      '<p class="club-muted">Partidas online entre contas cadastradas valem ELO (todo mundo começa com 1200).</p></div>' +
+      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div>';
+    if (!rows.length) return html + '<div class="club-empty-note">Ainda não há jogadores cadastrados. Crie sua conta e seja o primeiro do ranking!</div></div>';
+    const myNick = app.club.data && app.club.data.profile ? app.club.data.profile.nickname : null;
+    html += '<div class="table-wrap"><table class="club-table"><thead><tr><th>#</th><th>Jogador</th><th>ELO</th><th>J</th><th>V</th><th>D</th><th>E</th><th>% vit.</th><th>Seq.</th><th>Títulos</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      const me = myNick && r.nickname === myNick;
+      html += '<tr class="' + (me ? 'me' : '') + '">' +
+        '<td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td>' +
+        '<td><span class="player-cell"><span class="online-dot' + (r.online ? ' on' : '') + '" title="' + (r.online ? 'Online' : 'Offline') + '"></span><strong>' + escapeHTML(r.nickname) + '</strong>' +
+        (r.title ? '<span class="club-title-tag">' + escapeHTML(r.title) + '</span>' : '') + '</span></td>' +
+        '<td><strong>' + r.rating + '</strong></td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + r.losses + '</td><td>' + r.draws + '</td>' +
+        '<td>' + r.winRate + '%</td><td>' + (r.currentStreak > 0 ? r.currentStreak + ' vit.' : '—') + '</td><td>' + (r.tournamentsWon || 0) + '</td></tr>';
+    });
+    return html + '</tbody></table></div></div>';
+  }
+
+  function clubSeasonsHtml() {
+    const s = app.club.seasons;
+    if (!s || !s.current) return clubLoadingHtml();
+    const cur = s.current;
+    let html = '<div class="club-two-col"><div class="club-main-stack">';
+    html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Temporada atual</span><h2>' + escapeHTML(cur.name) + '</h2>' +
+      '<p class="club-muted">Termina em ' + escapeHTML(formatDateOnly(cur.endsAt)) + ' · ' + cur.daysLeft + ' dia' + (cur.daysLeft === 1 ? '' : 's') + ' restante' + (cur.daysLeft === 1 ? '' : 's') +
+      ' · ' + (cur.games || 0) + ' partida' + ((cur.games || 0) === 1 ? '' : 's') + ' valendo ELO</p></div>' +
+      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div>';
+    if (!cur.standings || !cur.standings.length) {
+      html += '<div class="club-empty-note">Ninguém pontuou nesta temporada ainda. Vitória vale 3 pontos, empate vale 1.</div>';
+    } else {
+      html += '<div class="table-wrap"><table class="club-table"><thead><tr><th>#</th><th>Jogador</th><th>Pontos</th><th>J</th><th>V</th><th>D</th><th>E</th><th>% vit.</th><th>ELO</th></tr></thead><tbody>' +
+        cur.standings.map(function (r) {
+          return '<tr><td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td><td><strong>' + escapeHTML(r.nickname) + '</strong></td>' +
+            '<td><strong>' + r.points + '</strong></td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + r.losses + '</td><td>' + r.draws + '</td><td>' + r.winRate + '%</td><td>' + r.rating + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    html += '</div><div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Temporadas anteriores</span><h2>Arquivo</h2></div></div>';
+    if (!s.past || !s.past.length) html += '<div class="club-empty-note">Nenhuma temporada encerrada ainda. A primeira será arquivada no fim do mês, com o campeão coroado no perfil.</div>';
+    else html += '<div class="past-seasons">' + s.past.map(function (p) {
+      const top = (p.top || []).slice(0, 3);
+      return '<div class="past-season"><div class="past-season-head"><div><strong>' + escapeHTML(p.name) + '</strong><small>' + escapeHTML(formatDateOnly(p.startedAt)) + ' a ' + escapeHTML(formatDateOnly(p.endsAt)) + '</small></div>' +
+        (p.champion ? '<span class="season-champion"><span aria-hidden="true">♛</span> ' + escapeHTML(p.champion.nickname) + ' · ' + p.champion.points + ' pts</span>' : '') + '</div>' +
+        (top.length ? '<ol class="past-top">' + top.map(function (r) { return '<li><span>' + escapeHTML(r.nickname) + '</span><small>' + r.points + ' pts · ' + r.wins + 'V ' + r.draws + 'E ' + r.losses + 'D</small></li>'; }).join('') + '</ol>' : '<p class="club-muted">Sem partidas pontuadas.</p>') + '</div>';
+    }).join('') + '</div>';
+    html += '</div></div><div class="club-side-stack"><div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Como funciona</span><h2>Pontuação</h2></div></div>' +
+      '<ul class="club-rules-list"><li><strong>Vitória</strong> 3 pontos</li><li><strong>Empate</strong> 1 ponto</li><li><strong>Derrota</strong> 0 pontos</li>' +
+      '<li>Vale para partidas online entre contas (link, fila, desafio ou torneio).</li><li>O campeão mensal ganha uma honra no perfil.</li></ul></div></div></div>';
+    return html;
+  }
+
+  function clubFriendsHtml() {
+    if (!app.account.token) return clubLoginPrompt('Entre para adicionar amigos, receber desafios e ver quem está online.');
+    const data = app.club.data;
+    if (!data) return clubLoadingHtml();
+    const friends = data.friends || [], incoming = data.incomingRequests || [], outgoing = data.outgoingRequests || [];
+    const sent = app.club.sentChallenge;
+    let html = '<div class="club-two-col"><div class="club-main-stack">';
+    html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Amigos</span><h2>Seus amigos (' + friends.length + ')</h2>' +
+      '<p class="club-muted">Amigos online podem ser desafiados para partidas valendo ELO.</p></div>' +
+      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div>';
+    html += '<form id="friendForm" class="friend-form" autocomplete="off"><input id="friendNickInput" type="text" maxlength="16" placeholder="Apelido do jogador" aria-label="Apelido do jogador" autocapitalize="none" spellcheck="false">' +
+      '<button class="btn primary sm" type="submit">Adicionar amigo</button></form>';
+    if (!friends.length) html += '<div class="club-empty-note">Você ainda não tem amigos. Envie um pedido pelo apelido!</div>';
+    else {
+      html += '<ul class="friends-list">' + friends.map(function (f) {
+        const isSent = sent && sent.to === f.nickname;
+        return '<li class="friend-row"><span class="online-dot' + (f.online ? ' on' : '') + '" title="' + (f.online ? 'Online' : 'Offline') + '"></span>' +
+          '<div class="friend-info"><strong>' + escapeHTML(f.nickname) + '</strong><small>ELO ' + f.rating + ' · ' + f.games + ' jogo' + (f.games === 1 ? '' : 's') + ' · ' + f.winRate + '% vit.' +
+          (f.title ? ' · ' + escapeHTML(f.title) : '') + '</small></div>' +
+          '<div class="friend-actions">' +
+          (isSent
+            ? '<span class="friend-pending">Aguardando…</span><button class="btn ghost sm" type="button" data-action="challenge-cancel">Cancelar</button>'
+            : '<button class="btn primary sm" type="button" data-action="challenge-friend" data-nickname="' + escapeHTML(f.nickname) + '"' + (f.online ? '' : ' disabled title="Amigo offline"') + '>Desafiar</button>') +
+          '<button class="btn ghost sm" type="button" data-action="friend-remove" data-nickname="' + escapeHTML(f.nickname) + '">Remover</button></div></li>';
+      }).join('') + '</ul>';
+    }
+    html += '</div></div><div class="club-side-stack">';
+    html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Pedidos</span><h2>Recebidos' + (incoming.length ? ' (' + incoming.length + ')' : '') + '</h2></div></div>';
+    if (!incoming.length) html += '<div class="club-empty-note">Nenhum pedido pendente.</div>';
+    else {
+      html += '<ul class="request-list">' + incoming.map(function (r) {
+        return '<li class="request-row"><strong>' + escapeHTML(r.nickname) + '</strong><span class="request-actions">' +
+          '<button class="btn primary sm" type="button" data-action="friend-accept" data-nickname="' + escapeHTML(r.nickname) + '">Aceitar</button>' +
+          '<button class="btn ghost sm" type="button" data-action="friend-decline" data-nickname="' + escapeHTML(r.nickname) + '">Recusar</button></span></li>';
+      }).join('') + '</ul>';
+    }
+    if (outgoing.length) html += '<p class="club-muted outgoing-note">Enviados: ' + outgoing.map(function (r) { return escapeHTML(r.nickname); }).join(', ') + '</p>';
+    html += '</div>';
+    const chs = (app.club.challenges || []).filter(function (c) { return c.expiresAt > Date.now(); });
+    if (chs.length) {
+      html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Desafios</span><h2>Recebidos</h2></div></div><ul class="request-list">' +
+        chs.map(function (c) {
+          return '<li class="request-row"><div class="friend-info"><strong>' + escapeHTML(c.from) + '</strong><small>ELO ' + Number(c.fromRating || 1200) + ' · ' + escapeHTML(formatShortTime(c.timeControl)) + '</small></div>' +
+            '<span class="request-actions"><button class="btn primary sm" type="button" data-action="challenge-accept" data-id="' + escapeHTML(c.id) + '">Aceitar</button>' +
+            '<button class="btn ghost sm" type="button" data-action="challenge-decline" data-id="' + escapeHTML(c.id) + '">Recusar</button></span></li>';
+        }).join('') + '</ul></div>';
+    }
+    html += '</div></div>';
+    return html;
+  }
+
+  function tournamentCardHtml(t, myNick) {
+    const players = t.players || [];
+    const joined = myNick && players.some(function (p) { return p.nickname === myNick; });
+    const full = players.length >= (t.size || 4);
+    const statusLabel = t.status === 'open' ? 'Inscrições abertas' : t.status === 'running' ? 'Em andamento' : 'Encerrado';
+    let html = '<article class="tournament-card ' + t.status + '"><div class="tournament-head"><div>' +
+      '<span class="eyebrow">' + escapeHTML(statusLabel) + ' · ' + escapeHTML(formatShortTime(t.timeControl)) + '</span>' +
+      '<h3>' + escapeHTML(t.name) + '</h3><p class="club-muted">' + players.length + '/' + (t.size || 4) + ' jogadores' +
+      (t.createdBy ? ' · criado por ' + escapeHTML(t.createdBy) : '') + '</p></div>';
+    if (t.status === 'open') {
+      if (joined) html += '<div class="tourn-actions"><span class="friend-pending">Você está inscrito</span><button class="btn ghost sm" type="button" data-action="tournament-leave" data-id="' + escapeHTML(t.id) + '">Sair</button></div>';
+      else if (!full) html += '<div class="tourn-actions"><button class="btn primary sm" type="button" data-action="tournament-join" data-id="' + escapeHTML(t.id) + '">Inscrever-se</button></div>';
+    } else if (t.status === 'finished' && t.champion) {
+      html += '<div class="tourn-champion"><span aria-hidden="true">♛</span><div><small>Campeão</small><strong>' + escapeHTML(t.champion.nickname) + '</strong></div></div>';
+    }
+    html += '</div>';
+    if (players.length) {
+      html += '<div class="tourn-players">' + players.map(function (p) {
+        return '<span class="tourn-player' + (p.nickname === myNick ? ' me' : '') + '"><span class="online-dot' + (p.online ? ' on' : '') + '"></span>' + escapeHTML(p.nickname) + ' <small>' + p.rating + '</small></span>';
+      }).join('') + '</div>';
+    }
+    if (t.matches && t.matches.length) {
+      html += '<div class="tourn-bracket">' + t.matches.map(function (m) {
+        const aw = m.winner && m.a && m.winner.nickname === m.a.nickname;
+        const bw = m.winner && m.b && m.winner.nickname === m.b.nickname;
+        return '<div class="bracket-match' + (m.live ? ' live' : '') + '"><span class="bracket-label">' + escapeHTML(m.label) + (m.live ? ' · ao vivo' : '') + '</span>' +
+          '<div class="bracket-side' + (aw ? ' winner' : '') + '">' + (m.a ? escapeHTML(m.a.nickname) : 'A definir') + '</div>' +
+          '<div class="bracket-side' + (bw ? ' winner' : '') + '">' + (m.b ? escapeHTML(m.b.nickname) : 'A definir') + '</div></div>';
+      }).join('') + '</div>';
+    }
+    return html + '</article>';
+  }
+
+  function clubTournamentsHtml() {
+    if (!app.account.token) return clubLoginPrompt('Entre para criar ou entrar em torneios eliminatórios de 4 jogadores.');
+    const all = app.club.tournaments;
+    if (!all) return clubLoadingHtml();
+    const myNick = app.club.data && app.club.data.profile ? app.club.data.profile.nickname : null;
+    const mine = all.find(function (t) { return (t.status === 'open' || t.status === 'running') && myNick && (t.players || []).some(function (p) { return p.nickname === myNick; }); });
+    let html = '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Torneios</span><h2>Torneio Relâmpago</h2>' +
+      '<p class="club-muted">Mata-mata de 4 jogadores: semifinais e final valendo ELO. O tempo é o escolhido na tela inicial (' + escapeHTML(formatShortTime(settings.time > 0 ? settings.time : 300)) + ').</p></div>' +
+      '<div class="club-head-actions"><button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button>' +
+      '<button class="btn primary sm" type="button" data-action="tournament-create"' + (mine ? ' disabled title="Você já está em um torneio"' : '') + '>Criar torneio</button></div></div>';
+    html += '<div class="tourn-note">Ao completar 4 inscritos, as semifinais começam automaticamente para quem estiver conectado no site. Fique online para jogar suas partidas!</div>';
+    if (mine) {
+      html += '<div class="tourn-active-banner">Você está no <strong>' + escapeHTML(mine.name) + '</strong> — ' +
+        (mine.status === 'open' ? 'aguardando jogadores (' + (mine.players || []).length + '/4).' : 'torneio em andamento. Suas partidas começam automaticamente.') + '</div>';
+    }
+    if (!all.length) html += '<div class="club-empty-note">Nenhum torneio criado ainda. Crie o primeiro e convide a galera!</div>';
+    else html += '<div class="tournaments-grid">' + all.map(function (t) { return tournamentCardHtml(t, myNick); }).join('') + '</div>';
+    return html + '</div>';
+  }
+
+  function clubProfileHtml() {
+    if (!app.account.token) return clubLoginPrompt('Entre para ver suas estatísticas, seu ELO, honras e o histórico completo de partidas.');
+    const data = app.club.data;
+    if (!data) return clubLoadingHtml();
+    const p = data.profile, st = p.stats, sea = p.season;
+    const cards = [
+      ['ELO', p.rating], ['Pico de ELO', p.peakRating], ['Posição', p.rank ? '#' + p.rank : '—'],
+      ['Partidas', st.games], ['Vitórias', st.wins], ['Derrotas', st.losses], ['Empates', st.draws], ['Aproveitamento', st.winRate + '%'],
+      ['Sequência', st.currentStreak + ' vit.'], ['Melhor sequência', st.bestStreak],
+      ['Torneios ganhos', st.tournamentsWon], ['Pontos na temporada', sea.points]
+    ];
+    let html = '<div class="club-two-col"><div class="club-main-stack">';
+    html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Meu perfil</span><h2>' + escapeHTML(p.nickname) + '</h2>' +
+      '<p class="club-muted">Membro desde ' + escapeHTML(formatDateOnly(p.createdAt)) + ' · ' + escapeHTML(sea.name) + ' (termina em ' + escapeHTML(formatDateOnly(sea.endsAt)) + ')</p></div>' +
+      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div>';
+    html += '<div class="stat-grid">' + cards.map(function (c) {
+      return '<div class="stat-card"><small>' + escapeHTML(c[0]) + '</small><strong>' + escapeHTML(String(c[1])) + '</strong></div>';
+    }).join('') + '</div>';
+    html += '<p class="club-muted season-line">Temporada atual: ' + escapeHTML(sea.name) + ' · ' + sea.points + ' pts · ' + sea.games + ' jogos · ' +
+      (sea.rank ? '#' + sea.rank + ' lugar' : 'sem partidas pontuadas') + ' · ' + sea.wins + 'V ' + sea.losses + 'D ' + sea.draws + 'E</p>';
+    if (p.honors && p.honors.length) {
+      html += '<div class="honors-list"><h3>Honras</h3>' + p.honors.map(function (h) {
+        return '<div class="honor-row"><span aria-hidden="true">♛</span><div><strong>' + escapeHTML(h.label) + '</strong><small>' + escapeHTML(formatDateOnly(h.at)) + '</small></div></div>';
+      }).join('') + '</div>';
+    }
+    html += '</div>';
+    const hist = data.history || [];
+    html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Histórico</span><h2>Partidas recentes (' + hist.length + ')</h2>' +
+      '<p class="club-muted">Partidas online contra contas ou visitantes; só confrontos entre contas contam ELO.</p></div></div>';
+    if (!hist.length) html += '<div class="club-empty-note">Você ainda não jogou partidas online. Crie uma sala, desafie um amigo ou entre na fila ranqueada!</div>';
+    else {
+      html += '<div class="table-wrap"><table class="club-table history-table"><thead><tr><th>Quando</th><th>Modo</th><th>Adversário</th><th>Resultado</th><th>ELO</th><th>Lances</th><th>Tempo</th></tr></thead><tbody>' +
+        hist.map(function (h) {
+          const resultClass = h.result === 'win' ? 'res-win' : h.result === 'loss' ? 'res-loss' : 'res-draw';
+          const delta = Number(h.ratingChange) || 0;
+          const deltaTxt = h.rated ? ((delta > 0 ? '+' : '') + delta) : '—';
+          return '<tr><td class="nowrap">' + escapeHTML(formatDateTime(h.at)) + '</td>' +
+            '<td>' + escapeHTML(MODE_LABELS[h.mode] || 'Online') + (h.tournamentName ? '<br><small class="club-muted">' + escapeHTML(h.tournamentName) + '</small>' : '') + '</td>' +
+            '<td>' + escapeHTML(h.opponent || 'Adversário') + '</td>' +
+            '<td><span class="result-pill ' + resultClass + '">' + escapeHTML(RESULT_LABELS[h.result] || h.result || '—') + '</span></td>' +
+            '<td class="' + (delta > 0 ? 'delta-up' : delta < 0 ? 'delta-down' : '') + '">' + escapeHTML(deltaTxt) + '</td>' +
+            '<td>' + (Number(h.moves) || 0) + '</td><td>' + escapeHTML(formatShortTime(h.timeControl)) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    html += '</div></div><div class="club-side-stack"><div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Estatísticas</span><h2>Resumo</h2></div></div>' +
+      '<ul class="club-rules-list"><li><strong>Ranking global</strong> #' + (p.rank || '—') + '</li><li><strong>ELO atual</strong> ' + p.rating + '</li>' +
+      '<li><strong>Pico</strong> ' + p.peakRating + '</li><li><strong>Vitórias</strong> ' + st.wins + ' (' + st.winRate + '%)</li>' +
+      '<li><strong>Empates</strong> ' + st.draws + '</li><li><strong>Derrotas</strong> ' + st.losses + '</li>' +
+      '<li><strong>Última partida</strong> ' + (st.lastPlayedAt ? escapeHTML(formatDateTime(st.lastPlayedAt)) : '—') + '</li></ul></div></div></div>';
+    return html;
+  }
+
+  function renderClub() {
+    $$('#clubTabs .club-tab').forEach(function (b) {
+      const active = b.getAttribute('data-club-tab') === app.club.tab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    renderClubChip();
+    const el = $('#clubContent');
+    if (!el) return;
+    if (app.club.error && !app.club.ranking) {
+      el.innerHTML = '<div class="panel club-empty"><p>' + escapeHTML(app.club.error) + '</p><button class="btn primary sm" type="button" data-action="refresh-club">Tentar novamente</button></div>';
+      return;
+    }
+    let html;
+    switch (app.club.tab) {
+      case 'seasons': html = clubSeasonsHtml(); break;
+      case 'friends': html = clubFriendsHtml(); break;
+      case 'tournaments': html = clubTournamentsHtml(); break;
+      case 'profile': html = clubProfileHtml(); break;
+      default: html = clubRankingHtml(); break;
+    }
+    el.innerHTML = html;
+  }
+
+  // --- fila ranqueada
+  function updateQueueUI() {
+    const q = app.queue;
+    const status = $('#queueStatus'), btn = $('#btnMatchmaking');
+    if (status) {
+      if (q.queued) {
+        status.hidden = false;
+        status.innerHTML = '<span class="status-dot"></span><span>Na fila ranqueada (' + escapeHTML(formatShortTime(q.timeControl)) + ') — <span data-queue-elapsed>00:00</span> · ' + (q.players || 1) + ' na fila</span>';
+      } else {
+        status.hidden = true; status.innerHTML = '';
+      }
+    }
+    if (btn) {
+      btn.disabled = !!q.joining || !!app.online.serverOffline;
+      btn.textContent = q.queued ? 'Na fila ranqueada…' : (q.joining ? 'Entrando na fila…' : 'Partida ranqueada (ELO)');
+    }
+    const playersEl = document.querySelector('#modalRoot [data-queue-players]');
+    if (playersEl) playersEl.textContent = String(q.players || 1);
+  }
+
+  function startMatchmaking() {
+    Sound.init();
+    if (!accountServerAvailable() || app.online.serverOffline) {
+      toast('Servidor online indisponível. Rode "npm start" na pasta do projeto para jogar online.', 'error', 4200);
+      return;
+    }
+    if (!app.account.token) {
+      showAccountModal({ mode: 'login', note: 'Entre na sua conta para jogar partidas ranqueadas valendo ELO e pontos na temporada.' });
+      return;
+    }
+    if (app.queue.queued || app.queue.joining) { if (app.screen === 'home') showQueueModal(); return; }
+    const tc = settings.time > 0 ? settings.time : 300;
+    app.queue.joining = true;
+    updateQueueUI();
+    wsConnect().then(function (ws) {
+      app.queue.joining = false;
+      try { ws.send(JSON.stringify({ type: 'queue-join', timeControl: tc, authToken: app.account.token || undefined })); }
+      catch (e) { updateQueueUI(); }
+    }).catch(function () {
+      app.queue.joining = false; updateQueueUI();
+      toast('Não foi possível conectar ao servidor online.', 'error', 3600);
+    });
+  }
+
+  function queueModalHtml() {
+    return '<div class="modal-head"><div><span class="eyebrow">Matchmaking ranqueado</span><h2>Procurando adversário…</h2></div></div>' +
+      '<div class="queue-modal-body"><div class="waiting-pulse"><i></i>Na fila há <strong data-queue-elapsed>00:00</strong></div>' +
+      '<p class="modal-lead">Tempo: <strong>' + escapeHTML(formatShortTime(app.queue.timeControl || 300)) + '</strong> · Partida valendo <strong>ELO</strong>. ' +
+      'Assim que alguém com rating próximo entrar na fila, o jogo começa automaticamente.</p>' +
+      '<p class="club-muted">Jogadores na fila: <strong data-queue-players>' + (app.queue.players || 1) + '</strong></p>' +
+      '<div class="confirm-actions"><button class="btn danger" type="button" data-action="queue-cancel">Sair da fila</button></div></div>';
+  }
+
+  function showQueueModal() {
+    if (app.modal && app.modal.kind === 'challenge') return;
+    openModal(queueModalHtml(), {
+      label: 'Procurando adversário', cardClass: 'narrow',
+      onDismiss: function () { leaveQueue(false); }
+    });
+    if (app.modal) app.modal.kind = 'queue';
+  }
+
+  function resetQueueState() {
+    app.queue = { queued: false, joining: false, timeControl: 0, since: 0, position: 0, players: 0 };
+    updateQueueUI();
+    if (app.modal && app.modal.kind === 'queue') closeModal(false);
+  }
+
+  function leaveQueue(silent) {
+    const was = app.queue.queued || app.queue.joining;
+    if (app.queue.queued) wsSend({ type: 'queue-leave' });
+    resetQueueState();
+    if (was && !silent) toast('Você saiu da fila ranqueada.', 'info', 2400);
+  }
+
+  function onQueueState(msg) {
+    if (msg.queued) {
+      const sameTc = app.queue.queued && app.queue.timeControl === msg.timeControl && app.queue.since;
+      app.queue = {
+        queued: true, joining: false, timeControl: msg.timeControl || 300,
+        since: sameTc ? app.queue.since : Date.now(), position: msg.position || 1, players: msg.players || 1
+      };
+      updateQueueUI();
+      if (app.screen === 'home' && (!app.modal || app.modal.kind === 'queue')) showQueueModal();
+    } else {
+      resetQueueState();
+    }
+  }
+
+  // --- desafios entre amigos
+  function findChallenge(id) {
+    return (app.club.challenges || []).find(function (c) { return c.id === id; }) || null;
+  }
+
+  function showChallengeModal(ch) {
+    openModal(
+      '<div class="modal-head"><div><span class="eyebrow">Desafio de amigo</span><h2>' + escapeHTML(ch.from) + ' te desafiou!</h2></div>' +
+        '<button class="icon-close" type="button" data-action="challenge-decline" data-id="' + escapeHTML(ch.id) + '" aria-label="Recusar desafio">×</button></div>' +
+      '<div class="challenge-badge"><span class="account-avatar">' + escapeHTML(String(ch.from || '?').slice(0, 1).toUpperCase()) + '</span>' +
+        '<div><strong>' + escapeHTML(ch.from) + '</strong><small>ELO ' + Number(ch.fromRating || 1200) + ' · ' + escapeHTML(formatShortTime(ch.timeControl)) + '</small></div></div>' +
+      '<p class="modal-lead">Aceite para começar uma partida online valendo ELO e pontos na temporada.</p>' +
+      '<div class="confirm-actions"><button class="btn ghost" type="button" data-action="challenge-decline" data-id="' + escapeHTML(ch.id) + '">Recusar</button>' +
+        '<button class="btn primary" type="button" data-action="challenge-accept" data-id="' + escapeHTML(ch.id) + '" data-autofocus>Aceitar e jogar</button></div>',
+      { label: 'Desafio de ' + ch.from, cardClass: 'narrow', onDismiss: function () { respondChallenge(ch.id, false); } }
+    );
+    if (app.modal) { app.modal.kind = 'challenge'; app.modal.challengeId = ch.id; }
+  }
+
+  function maybeShowNextChallenge() {
+    if (!app.club.challenges.length) return;
+    if (app.modal) return;
+    if (app.screen === 'game' && app.game && app.game.status === 'playing') return;
+    const live = app.club.challenges.filter(function (c) { return c.expiresAt > Date.now(); });
+    if (!live.length) return;
+    showChallengeModal(live[0]);
+  }
+
+  function onChallengeReceived(msg) {
+    if (!msg || !msg.id) return;
+    const list = (app.club.challenges || []).filter(function (c) { return c.id !== msg.id; });
+    list.push({ id: msg.id, from: msg.from, fromRating: msg.fromRating, timeControl: msg.timeControl, expiresAt: msg.expiresAt });
+    app.club.challenges = list;
+    Sound.play('notify');
+    toast((msg.from || 'Seu amigo') + ' te desafiou para uma partida!', 'info', 4200);
+    if (app.queue.queued) { if (app.screen === 'club') renderClub(); return; }
+    if (!maybeShowNextChallenge() && app.screen === 'club') renderClub();
+  }
+
+  function onChallengeSent(msg) {
+    app.club.sentChallenge = { id: msg.id, to: msg.to, timeControl: msg.timeControl, expiresAt: msg.expiresAt };
+    toast('Desafio enviado para ' + msg.to + '. Aguardando resposta…', 'info', 3200);
+    if (app.screen === 'club') renderClub();
+  }
+
+  function respondChallenge(id, accept) {
+    const ch = findChallenge(id);
+    if (!ch) { if (app.modal && app.modal.kind === 'challenge') closeModal(false); return; }
+    if (!wsSend({ type: 'challenge-respond', id: id, accept: !!accept })) {
+      toast('Sem conexão com o servidor.', 'error', 3200);
+      return;
+    }
+    if (!accept) {
+      app.club.challenges = app.club.challenges.filter(function (c) { return c.id !== id; });
+      closeModal(false);
+      toast('Desafio recusado.', 'info', 2400);
+      if (app.screen === 'club') renderClub();
+      setTimeout(maybeShowNextChallenge, 120);
+    } else {
+      closeModal(false);
+    }
+  }
+
+  function sendChallengeTo(nickname) {
+    if (!nickname) return;
+    if (!app.account.token) { showAccountModal({ mode: 'login' }); return; }
+    if (!accountServerAvailable() || app.online.serverOffline) { toast('Servidor online indisponível.', 'error', 3200); return; }
+    const tc = settings.time > 0 ? settings.time : 300;
+    const payload = { type: 'challenge-send', nickname: nickname, timeControl: tc };
+    if (wsSend(payload)) return;
+    wsConnect().then(function () { wsSend(payload); }).catch(function () {
+      toast('Não foi possível conectar ao servidor.', 'error', 3200);
+    });
+  }
+
+  // --- torneios
+  function createTournament() {
+    if (!app.account.token) { showAccountModal({ mode: 'login' }); return; }
+    const tc = settings.time > 0 ? settings.time : 300;
+    accountApi('/api/tournaments/create', { token: app.account.token, timeControl: tc }).then(function (data) {
+      if (!data || !data.ok) { toast((data && data.message) || 'Não foi possível criar o torneio.', 'error'); Sound.play('illegal'); return; }
+      Sound.play('notify');
+      toast(data.message || 'Torneio criado!', 'success', 3600);
+      app.club.tab = 'tournaments';
+      refreshClubData(true);
+      renderClub();
+    }).catch(function () { toast('Sem conexão com o servidor.', 'error'); });
+  }
+  function joinTournament(id) {
+    if (!id) return;
+    postClub('/api/tournaments/join', { id: id }).then(function (data) {
+      if (data && data.ok) { app.club.tab = 'tournaments'; renderClub(); }
+    });
+  }
+  function leaveTournament(id) {
+    if (!id) return;
+    postClub('/api/tournaments/leave', { id: id });
+  }
+
+  // --- atualizações em tempo real
+  function onPresenceUpdate(msg) {
+    if (!msg || !msg.nickname) return;
+    const online = !!msg.online;
+    if (app.club.data && app.club.data.friends) {
+      app.club.data.friends.forEach(function (f) { if (f.nickname === msg.nickname) f.online = online; });
+    }
+    if (app.club.ranking) {
+      app.club.ranking.forEach(function (r) { if (r.nickname === msg.nickname) r.online = online; });
+    }
+    if (app.screen === 'club') renderClub();
+  }
+
+  function onTournamentUpdate(msg) {
+    if (msg && msg.message) {
+      toast(msg.message, 'info', 3800);
+      Sound.play('notify');
+    }
+    refreshClubData(true);
   }
 
   // ------------------------------------------------------------------ ações
@@ -2539,6 +3306,39 @@
         break;
       }
       case 'account-logout': closeModal(false); logoutAccount(); break;
+      case 'open-club': closeModal(false); openClub(); break;
+      case 'club-login': Sound.init(); showAccountModal({ mode: 'login' }); break;
+      case 'refresh-club': refreshClubData(); break;
+      case 'friend-accept':
+        postClub('/api/friends/respond', { nickname: el.dataset.nickname, accept: true });
+        break;
+      case 'friend-decline':
+        postClub('/api/friends/respond', { nickname: el.dataset.nickname, accept: false });
+        break;
+      case 'friend-remove': {
+        const nick = el.dataset.nickname || '';
+        showConfirm({
+          eyebrow: 'Amigos', title: 'Remover ' + nick + ' dos amigos?',
+          text: 'Os desafios pendentes entre vocês serão cancelados.',
+          confirmLabel: 'Remover', cancelLabel: 'Cancelar', danger: true,
+          onConfirm: function () { postClub('/api/friends/remove', { nickname: nick }); }
+        });
+        break;
+      }
+      case 'challenge-friend': Sound.init(); sendChallengeTo(el.dataset.nickname || ''); break;
+      case 'challenge-cancel':
+        if (app.club.sentChallenge) {
+          wsSend({ type: 'challenge-cancel', id: app.club.sentChallenge.id });
+          app.club.sentChallenge = null;
+          if (app.screen === 'club') renderClub();
+        }
+        break;
+      case 'challenge-accept': respondChallenge(el.dataset.id || '', true); break;
+      case 'challenge-decline': respondChallenge(el.dataset.id || '', false); break;
+      case 'queue-cancel': leaveQueue(false); break;
+      case 'tournament-create': createTournament(); break;
+      case 'tournament-join': joinTournament(el.dataset.id || ''); break;
+      case 'tournament-leave': leaveTournament(el.dataset.id || ''); break;
       default: break;
     }
   }
@@ -2646,10 +3446,16 @@
     bindGameEvents();
     checkServerAvailability();
     restoreAccountSession();
+    updateQueueUI();
     handleAutoJoin();
 
     // relógios e avisos dependentes de tempo
     setInterval(function () {
+      if (app.queue.queued) {
+        const secs = Math.max(0, Math.floor((Date.now() - app.queue.since) / 1000));
+        const label = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
+        $$('[data-queue-elapsed]').forEach(function (el) { setText(el, label); });
+      }
       if (app.screen !== 'game' || !app.game) return;
       updateClocksTick();
       if (app.mode === 'online' && app.game.status === 'playing' && app.online.roomCode) {

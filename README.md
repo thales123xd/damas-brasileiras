@@ -8,6 +8,7 @@ Site completo de **damas brasileiras (64 casas)** com regras oficiais, captura o
 - **Calculadora de lances pós-partida** (local, CPU e online): avalia cada lance e o classifica como **Genial**, **Brilhante**, **Impreciso**, **Fracasso** ou **Boa**, com resumo e melhor jogada alternativa
 - **Modo Treinador**: joga contra a CPU e mostra ao vivo a classificação de cada lance seu, como um treinador
 - **Contas de jogador** com apelido e senha, salvas pelo `server.js` (senhas com hash scrypt + sal), para mostrar o apelido nas partidas online e no PGN
+- **Clube de jogadores**: ranking global por **ELO** (começa em 1200), estatísticas e aproveitamento, histórico individual de partidas, amigos com presença online e **desafios**, **matchmaking ranqueado**, torneios eliminatórios de 4 jogadores e **temporadas mensais** com arquivo e campeão
 - Relógio (5, 10, 15, 30 min ou sem limite), sons, animações, destaques de captura, desfazer, histórico de lances e **download da partida em PGN/PDN**
 
 ---
@@ -31,7 +32,7 @@ Para os testes automatizados (motor de regras, IA e servidor online):
 
 ```bash
 npm test
-# 42 testes
+# 50 testes
 ```
 
 ### Jogar sem o servidor
@@ -117,14 +118,37 @@ Rotas HTTP (JSON):
 
 | Rota | Corpo | Resposta |
 | --- | --- | --- |
-| `POST /api/register` | `{ "nickname", "password" }` | `{ ok, nickname, token }` (409 se o apelido já existir, sem diferenciar maiúsculas) |
-| `POST /api/login` | `{ "nickname", "password" }` | `{ ok, nickname, token }` (401 se apelido ou senha estiverem errados) |
-| `GET /api/me` | cabeçalho `Authorization: Bearer <token>` | `{ ok, nickname }` (401 se o token não existir) |
+| `POST /api/register` | `{ "nickname", "password" }` | `{ ok, nickname, token, rating }` (409 se o apelido já existir, sem diferenciar maiúsculas) |
+| `POST /api/login` | `{ "nickname", "password" }` | `{ ok, nickname, token, rating }` (401 se apelido ou senha estiverem errados) |
+| `GET /api/me` | cabeçalho `Authorization: Bearer <token>` | `{ ok, nickname, rating, profile }` (401 se o token não existir) |
 | `POST /api/logout` | `{ "token" }` | `{ ok: true }` (invalida só aquela sessão) |
+| `GET /api/ranking` | — | `{ ok, ranking: [{ rank, nickname, rating, games, wins, losses, draws, winRate, currentStreak, tournamentsWon, title, online }] }` |
+| `GET /api/seasons` | — | `{ ok, current, past }` (temporada atual com classificação por pontos e temporadas arquivadas) |
+| `GET /api/tournaments` | — | `{ ok, tournaments }` (chaves, inscritos, partidas ao vivo e campeões) |
+| `GET /api/club/me` | `Authorization: Bearer <token>` | `{ ok, profile, history, friends, incomingRequests, outgoingRequests, challenges }` |
+| `POST /api/friends/request` | `{ "token", "nickname" }` | Envia pedido de amizade (mútuo vira amizade na hora) |
+| `POST /api/friends/respond` | `{ "token", "nickname", "accept" }` | Aceita ou recusa um pedido recebido |
+| `POST /api/friends/remove` | `{ "token", "nickname" }` | Remove amizade e cancela desafios pendentes |
+| `POST /api/tournaments/create` | `{ "token", "timeControl" }` | Cria um torneio aberto de 4 jogadores |
+| `POST /api/tournaments/join` | `{ "token", "id" }` | Inscreve no torneio; ao completar 4, as semifinais começam |
+| `POST /api/tournaments/leave` | `{ "token", "id" }` | Sai de um torneio ainda aberto |
 
-No WebSocket, os campos `authToken` em `create`/`join` associam a vaga à conta; `names: { w, b }` (apelido ou `null`) vem em `room-created`, `room-state`, `start`, `state` e `presence`.
+No WebSocket, os campos `authToken` em `create`/`join` associam a vaga à conta; `names: { w, b }` (apelido ou `null`) vem em `room-created`, `room-state`, `start`, `state` e `presence`. Para ficar online no clube (presença, desafios, fila e torneios), o cliente envia `{ "type": "auth", "token": "..." }` logo após abrir o `/ws`.
 
 > Para jogar online com outras pessoas pela internet, publique o projeto em qualquer hospedagem que rode Node.js com suporte a WebSocket (Render, Railway, Fly.io etc.) ou use um túnel — veja **Hospedagem gratuita** abaixo. Atrás de HTTPS, o app usa `wss://` automaticamente e o link de convite usa o domínio atual. As salas ficam em memória: reiniciar o servidor encerra as partidas em andamento.
+
+### Clube: ELO, ranking, amigos, torneios e temporadas
+
+O botão **Clube** no topo abre a área social e competitiva:
+
+- **Ranking global**: todos começam com **ELO 1200**. Partidas online entre **duas contas diferentes** valem ELO e pontos na temporada (por link, desafio, fila ranqueada ou torneio); contra visitantes a partida fica sem ELO, mas registra estatísticas no lado da conta. Fator K: 40 nas 10 primeiras partidas, 20 acima de 1800 e 32 nos demais casos.
+- **Meu perfil**: ELO atual e pico, posição no ranking, partidas, vitórias/derrotas/empates, aproveitamento (%), sequência de vitórias, melhor sequência, torneios ganhos, honras e **histórico das últimas 100 partidas** (modo, adversário, resultado, variação de ELO, lances e tempo).
+- **Amigos e desafios**: adicione amigos pelo apelido, veja quem está online em tempo real, remova amigos e envie **desafios** (válidos por 30 s) que abrem uma sala ranqueada com as cores sorteadas. Pedidos, aceites, recusas e presença chegam por WebSocket.
+- **Matchmaking ranqueado**: no cartão Online da tela inicial, escolha o tempo e clique em **Partida ranqueada (ELO)**. A fila agrupa jogadores pelo mesmo tempo e amplia a diferença de ELO aceita conforme a espera (80 pontos a cada 5 s, até 4000).
+- **Torneios**: torneios eliminatórios de **4 jogadores** (duas semifinais e a final), com chaveamento aleatório e partidas criadas automaticamente quando os dois jogadores estão online. Empate na chave é rejogado; dois empates seguidos classificam quem tem maior ELO. O campeão ganha uma honra e o contador `tournamentsWon`. Partidas de torneio não têm revanche.
+- **Temporadas mensais**: por mês UTC, com rolagem automática. Vitória vale 3 pontos, empate 1 e derrota 0; ao virar o mês, a temporada é arquivada e o líder recebe a honra de campeão.
+
+Os dados do clube ficam no mesmo `data/accounts.json` das contas (contas, sessões, temporadas, torneios e contadores). A lógica pura de ELO, estatísticas, ranking e temporadas fica em `lib/club.js`, sem I/O, e é usada pelo servidor e pelos testes.
 
 ---
 
@@ -209,22 +233,26 @@ damas-brasileiras/
 │   ├── analysis.js     # calculadora de lances: classificação pós-partida e modo Treinador (UMD)
 │   ├── audio.js        # efeitos sonoros via Web Audio API (sem arquivos externos)
 │   └── app.js          # interface: tabuleiro, relógios, CPU, online, análise, modais, PGN
-├── server.js           # servidor HTTP estático + API de contas + WebSocket (salas), sem dependências
+├── server.js           # servidor HTTP estático + API de contas/clube + WebSocket (salas, fila, desafios, torneios), sem dependências
+├── lib/
+│   └── club.js         # funções puras: ELO, estatísticas, histórico, ranking e temporadas (sem I/O)
 ├── data/               # criada em tempo de execução; guarda accounts.json (fora do Git)
 ├── tests/
 │   ├── engine.test.js   # regras, promoção, maioria, empates, PDN
 │   ├── ai.test.js       # IA devolve lances legais e respeita limites de tempo
 │   ├── analysis.test.js # calculadora de lances, classificações, PDN e modo assíncrono
-│   └── server.test.js   # salas, lances, empates, desistência, revanche, reconexão, tempo, contas
+│   ├── club.test.js     # ELO, estatísticas, ranking e temporadas
+│   └── server.test.js   # salas, lances, empates, desistência, revanche, reconexão, tempo, contas, clube
 └── package.json
 ```
 
 ### Protocolo online (resumo)
 
 - Endpoint WebSocket: `/ws` na mesma porta do HTTP.
-- API de contas: `POST /api/register`, `POST /api/login`, `GET /api/me`, `POST /api/logout` (JSON; token em `Authorization: Bearer` ou no corpo do logout).
-- Cliente → servidor: `create`, `join`, `move`, `resign`, `offer-draw`, `draw-response`, `rematch`, `claim`, `leave`, `ping` (com `authToken` opcional em `create`/`join`).
-- Servidor → cliente: `room-created`, `room-state`, `start`, `state`, `presence`, `draw-offer`, `draw-offer-sent`, `draw-declined`, `draw-declined-ack`, `rematch-offer`, `rematch-waiting`, `error`, `left`, `pong`.
+- API de contas e clube: `POST /api/register`, `POST /api/login`, `GET /api/me`, `POST /api/logout`, `GET /api/ranking`, `GET /api/seasons`, `GET /api/tournaments`, `GET /api/club/me`, `POST /api/friends/request`, `POST /api/friends/respond`, `POST /api/friends/remove`, `POST /api/tournaments/create`, `POST /api/tournaments/join`, `POST /api/tournaments/leave` (JSON; token em `Authorization: Bearer` ou no corpo).
+- Cliente → servidor: `create`, `join`, `move`, `resign`, `offer-draw`, `draw-response`, `rematch`, `claim`, `leave`, `ping` (com `authToken` opcional em `create`/`join`), `auth` (token da conta), `queue-join`, `queue-leave`, `challenge-send`, `challenge-respond`, `challenge-cancel`.
+- Servidor → cliente: `room-created`, `room-state`, `start`, `state`, `presence`, `draw-offer`, `draw-offer-sent`, `draw-declined`, `draw-declined-ack`, `rematch-offer`, `rematch-waiting`, `error`, `left`, `pong`, `auth-ok`, `presence-update`, `club-update`, `friend-request`, `friend-accepted`, `friend-declined`, `challenge`, `challenge-sent`, `challenge-answered`, `challenge-declined`, `challenge-cancelled`, `challenge-expired`, `queue-state`, `tournament-update`.
+- `start`, `state` e `room-state` incluem `rated`, `origin` (`link`, `matchmaking`, `challenge` ou `tournament`), `ratings: { w, b }`, `tournamentId`/`tournamentName`; ao terminar, `state` traz `ratingChanges: { w, b }` (ou `null`) com `ratingBefore`, `ratingAfter` e `delta`.
 - Endpoint auxiliar `GET /health` para verificação de disponibilidade.
 - Salas expiram após 10 minutos sem jogadores conectados.
 
@@ -233,6 +261,6 @@ damas-brasileiras/
 ## Limitações conhecidas
 
 - As salas online são mantidas em memória no processo Node (sem banco de dados); reiniciar o servidor perde as partidas em andamento.
-- As contas ficam em um arquivo JSON local (`data/accounts.json`), sem banco de dados. Em hospedagens com disco efêmero (como o plano free do Render), elas se perdem quando o serviço dorme ou é reimplantado — veja a nota em **Hospedagem gratuita**. Não há recuperação de senha por e-mail (basta criar outra conta) nem espectadores.
+- As contas e os dados do clube (ELO, histórico, amigos, temporadas e torneios) ficam em um arquivo JSON local (`data/accounts.json`), sem banco de dados. Em hospedagens com disco efêmero (como o plano free do Render), eles se perdem quando o serviço dorme ou é reimplantado — veja a nota em **Hospedagem gratuita**. Não há recuperação de senha por e-mail (basta criar outra conta) nem espectadores. Desafios e partidas de torneio exigem que os dois jogadores estejam conectados ao site.
 - O servidor não implementa TLS nem limite de taxa de requisições por conta própria; para produção, coloque-o atrás de um proxy reverso (HTTPS) e, se necessário, de um limitador.
 - O relógio não tem incremento por lance (tempo fixo por lado).

@@ -477,3 +477,352 @@ test('contas: apelidos aparecem nas partidas online e sobrevivem à revanche', a
   a.close();
   b.close();
 });
+
+// ------------------------------------------------------------------ clube: ranking, amigos, ELO, fila e torneios
+async function getApi(pathname, token) {
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
+  const r = await fetch('http://127.0.0.1:' + PORT + pathname, { headers: headers });
+  return { status: r.status, body: await r.json() };
+}
+
+async function registerPlayer(prefix) {
+  const suffix = Math.floor(Math.random() * 100000);
+  const nickname = prefix + '_' + suffix;
+  const reg = await postApi('/api/register', { nickname: nickname, password: 'senha12345' });
+  assert.equal(reg.status, 200, 'cadastro de ' + nickname);
+  return { nickname: reg.body.nickname, token: reg.body.token };
+}
+
+async function addFriend(a, b) {
+  const req = await postApi('/api/friends/request', { token: a.token, nickname: b.nickname });
+  assert.equal(req.status, 200);
+  const resp = await postApi('/api/friends/respond', { token: b.token, nickname: a.nickname, accept: true });
+  assert.equal(resp.status, 200);
+}
+
+test('clube: ranking, temporadas, perfil e amizade com presença', async function () {
+  const ana = await registerPlayer('Joana');
+  const beto = await registerPlayer('Lucas');
+  await registerPlayer('Nina');
+
+  const ranking0 = await getApi('/api/ranking');
+  assert.equal(ranking0.status, 200);
+  const rowA = ranking0.body.ranking.find(function (r) { return r.nickname === ana.nickname; });
+  assert.ok(rowA);
+  assert.equal(rowA.rating, 1200);
+  assert.ok(rowA.rank >= 1);
+  assert.equal((await getApi('/api/club/me')).status, 401);
+
+  const seasons = await getApi('/api/seasons');
+  assert.equal(seasons.status, 200);
+  assert.match(seasons.body.current.id, /^\d{4}-\d{2}$/);
+  assert.ok(Array.isArray(seasons.body.current.standings));
+  assert.ok(Array.isArray(seasons.body.past));
+
+  const me0 = await getApi('/api/club/me', ana.token);
+  assert.equal(me0.status, 200);
+  assert.equal(me0.body.profile.nickname, ana.nickname);
+  assert.equal(me0.body.profile.rating, 1200);
+  assert.equal(me0.body.profile.stats.games, 0);
+  assert.equal(me0.body.profile.stats.winRate, 0);
+  assert.deepEqual(me0.body.friends, []);
+  assert.deepEqual(me0.body.history, []);
+
+  // validações de amizade
+  assert.equal((await postApi('/api/friends/request', { token: ana.token, nickname: ana.nickname })).body.code, 'amigo-si-mesmo');
+  assert.equal((await postApi('/api/friends/request', { token: ana.token, nickname: 'Ninguem_' + Date.now() })).body.code, 'jogador-nao-encontrado');
+  assert.equal((await postApi('/api/friends/request', { token: 'invalido', nickname: beto.nickname })).status, 401);
+
+  // pedido e aceite
+  assert.equal((await postApi('/api/friends/request', { token: ana.token, nickname: beto.nickname })).status, 200);
+  const incoming = await getApi('/api/club/me', beto.token);
+  assert.equal(incoming.body.incomingRequests.length, 1);
+  assert.equal(incoming.body.incomingRequests[0].nickname, ana.nickname);
+  assert.equal((await postApi('/api/friends/request', { token: ana.token, nickname: beto.nickname })).body.code, 'pedido-ja-enviado');
+  assert.equal((await postApi('/api/friends/respond', { token: beto.token, nickname: ana.nickname, accept: true })).status, 200);
+  const friendsA = await getApi('/api/club/me', ana.token);
+  assert.equal(friendsA.body.friends.length, 1);
+  assert.equal(friendsA.body.friends[0].nickname, beto.nickname);
+  assert.equal(friendsA.body.friends[0].online, false);
+  assert.equal((await postApi('/api/friends/request', { token: ana.token, nickname: beto.nickname })).body.code, 'ja-sao-amigos');
+
+  // presença via WebSocket: B entra, depois A entra e B recebe a atualização
+  const wsA = await connect('ana-club');
+  const wsB = await connect('beto-club');
+  wsB.send({ type: 'auth', token: beto.token });
+  assert.equal((await wsB.next('auth-ok')).nickname, beto.nickname);
+  wsA.send({ type: 'auth', token: ana.token });
+  assert.equal((await wsA.next('auth-ok')).nickname, ana.nickname);
+  const presence = await wsB.next(function (m) { return m.type === 'presence-update' && m.nickname === ana.nickname; });
+  assert.equal(presence.online, true);
+  const friendsOnline = await getApi('/api/club/me', beto.token);
+  assert.equal(friendsOnline.body.friends[0].online, true);
+  assert.equal(friendsOnline.body.friends[0].nickname, ana.nickname);
+
+  // remover amizade
+  assert.equal((await postApi('/api/friends/remove', { token: ana.token, nickname: beto.nickname })).status, 200);
+  assert.equal((await getApi('/api/club/me', ana.token)).body.friends.length, 0);
+  assert.equal((await getApi('/api/club/me', beto.token)).body.friends.length, 0);
+
+  // desafio só entre amigos
+  wsA.send({ type: 'challenge-send', nickname: beto.nickname, timeControl: 300 });
+  assert.equal((await wsA.next('error')).code, 'nao-e-amigo');
+  wsA.close(); wsB.close();
+});
+
+test('clube: desafio entre amigos, partida valendo ELO e histórico', async function () {
+  const ana = await registerPlayer('Duda');
+  const beto = await registerPlayer('Rafa');
+  await addFriend(ana, beto);
+  const wsA = await connect('ana-duel');
+  const wsB = await connect('beto-duel');
+  wsA.send({ type: 'auth', token: ana.token });
+  wsB.send({ type: 'auth', token: beto.token });
+  await Promise.all([wsA.next('auth-ok'), wsB.next('auth-ok')]);
+
+  // recusa de desafio
+  wsA.send({ type: 'challenge-send', nickname: beto.nickname, timeControl: 300 });
+  const sent = await wsA.next('challenge-sent');
+  const challenge = await wsB.next('challenge');
+  assert.equal(challenge.from, ana.nickname);
+  assert.equal(challenge.timeControl, 300);
+  wsB.send({ type: 'challenge-respond', id: challenge.id, accept: false });
+  assert.equal((await wsA.next('challenge-declined')).id, sent.id);
+  await wsB.next('challenge-answered');
+
+  // aceite inicia a partida ranqueada
+  wsA.send({ type: 'challenge-send', nickname: beto.nickname, timeControl: 300 });
+  const sent2 = await wsA.next('challenge-sent');
+  const ch2 = await wsB.next('challenge');
+  wsB.send({ type: 'challenge-respond', id: ch2.id, accept: true });
+  const starts = await Promise.all([wsA.next('start'), wsB.next('start')]);
+  assert.equal(starts[0].code, starts[1].code);
+  assert.equal(starts[0].rated, true);
+  assert.equal(starts[0].origin, 'challenge');
+  const white = starts[0].yourColor === 'w' ? wsA : wsB;
+  const black = starts[0].yourColor === 'w' ? wsB : wsA;
+  const whiteName = white === wsA ? ana.nickname : beto.nickname;
+  const blackName = white === wsA ? beto.nickname : ana.nickname;
+  assert.equal(starts[0].names.w, whiteName);
+  assert.equal(starts[0].names.b, blackName);
+  assert.ok(sent2.id);
+
+  // pretas desistem: brancas vencem e ganham ELO
+  black.send({ type: 'resign' });
+  const fins = await Promise.all([
+    white.next(function (m) { return m.type === 'state' && m.finished === true; }),
+    black.next(function (m) { return m.type === 'state' && m.finished === true; })
+  ]);
+  assert.equal(fins[0].state.result.winner, 1);
+  assert.ok(fins[0].ratingChanges && fins[0].ratingChanges.w);
+  const delta = fins[0].ratingChanges.w.delta;
+  assert.ok(delta > 0);
+  assert.equal(fins[1].ratingChanges.b.delta, -delta);
+
+  const winnerToken = white === wsA ? ana.token : beto.token;
+  const loserToken = white === wsA ? beto.token : ana.token;
+  const winnerName = white === wsA ? ana.nickname : beto.nickname;
+  const loserName = white === wsA ? beto.nickname : ana.nickname;
+  const meW = await getApi('/api/club/me', winnerToken);
+  assert.equal(meW.body.profile.rating, 1200 + delta);
+  assert.equal(meW.body.profile.peakRating, 1200 + delta);
+  assert.equal(meW.body.profile.stats.games, 1);
+  assert.equal(meW.body.profile.stats.wins, 1);
+  assert.equal(meW.body.profile.stats.winRate, 100);
+  assert.equal(meW.body.profile.stats.currentStreak, 1);
+  assert.equal(meW.body.profile.season.points, 3);
+  assert.equal(meW.body.profile.season.wins, 1);
+  assert.equal(meW.body.history.length, 1);
+  assert.equal(meW.body.history[0].result, 'win');
+  assert.equal(meW.body.history[0].opponent, loserName);
+  assert.equal(meW.body.history[0].ratingChange, delta);
+  assert.equal(meW.body.history[0].mode, 'challenge');
+  assert.equal(meW.body.history[0].rated, true);
+
+  const meL = await getApi('/api/club/me', loserToken);
+  assert.equal(meL.body.profile.rating, 1200 - delta);
+  assert.equal(meL.body.profile.stats.losses, 1);
+  assert.equal(meL.body.profile.stats.currentStreak, 0);
+  assert.equal(meL.body.history[0].result, 'loss');
+  assert.equal(meL.body.history[0].opponent, winnerName);
+  assert.equal(meL.body.history[0].ratingChange, -delta);
+
+  const ranking = (await getApi('/api/ranking')).body.ranking;
+  const rw = ranking.find(function (r) { return r.nickname === winnerName; });
+  const rl = ranking.find(function (r) { return r.nickname === loserName; });
+  assert.equal(rw.rating, 1200 + delta);
+  assert.equal(rw.games, 1);
+  assert.equal(rw.wins, 1);
+  assert.equal(rw.winRate, 100);
+  assert.equal(rw.currentStreak, 1);
+  assert.equal(rl.rating, 1200 - delta);
+  assert.ok(rw.rank < rl.rank);
+  assert.ok(rw.online);
+
+  const seasons = (await getApi('/api/seasons')).body;
+  const standW = seasons.current.standings.find(function (r) { return r.nickname === winnerName; });
+  assert.ok(standW);
+  assert.equal(standW.points, 3);
+  assert.equal(standW.wins, 1);
+
+  // persistência em disco: partida e ELO gravados
+  const disk = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'));
+  assert.ok(disk.seasons && disk.currentSeasonId);
+  assert.ok(Object.values(disk.users).some(function (u) { return u.history && u.history.length > 0 && u.rating !== 1200; }));
+
+  wsA.close(); wsB.close();
+});
+
+test('clube: matchmaking por tempo e ELO aproximado', async function () {
+  const p1 = await registerPlayer('Fila');
+  const p2 = await registerPlayer('Fila');
+  const ws1 = await connect('fila1');
+  const ws2 = await connect('fila2');
+  ws1.send({ type: 'auth', token: p1.token });
+  ws2.send({ type: 'auth', token: p2.token });
+  await Promise.all([ws1.next('auth-ok'), ws2.next('auth-ok')]);
+
+  // visitante não entra na fila
+  const anon = await connect('anon-fila');
+  anon.send({ type: 'queue-join', timeControl: 300 });
+  assert.equal((await anon.next('error')).code, 'nao-autenticado');
+  anon.close();
+
+  // entra e sai da fila
+  ws1.send({ type: 'queue-join', timeControl: 300 });
+  const q1 = await ws1.next('queue-state');
+  assert.equal(q1.queued, true);
+  assert.equal(q1.timeControl, 300);
+  assert.equal(q1.players, 1);
+  ws1.send({ type: 'queue-leave' });
+  const left = await ws1.next(function (m) { return m.type === 'queue-state' && m.queued === false; });
+  assert.equal(left.removed, true);
+
+  // dois jogadores na mesma fila começam a partida
+  ws1.send({ type: 'queue-join', timeControl: 300 });
+  await ws1.next(function (m) { return m.type === 'queue-state' && m.queued === true; });
+  ws2.send({ type: 'queue-join', timeControl: 300 });
+  const starts = await Promise.all([ws1.next('start'), ws2.next('start')]);
+  assert.equal(starts[0].code, starts[1].code);
+  assert.equal(starts[0].origin, 'matchmaking');
+  assert.equal(starts[0].rated, true);
+  assert.equal(starts[0].timeControl, 300);
+  const white = starts[0].yourColor === 'w' ? ws1 : ws2;
+  const black = starts[0].yourColor === 'w' ? ws2 : ws1;
+  assert.equal(starts[0].names.w, white === ws1 ? p1.nickname : p2.nickname);
+  assert.equal(starts[0].names.b, white === ws1 ? p2.nickname : p1.nickname);
+
+  // empate por acordo: meio ponto e ELO inalterado entre iguais
+  white.send({ type: 'offer-draw' });
+  await black.next('draw-offer');
+  black.send({ type: 'draw-response', accept: true });
+  const fins = await Promise.all([
+    white.next(function (m) { return m.type === 'state' && m.finished === true; }),
+    black.next(function (m) { return m.type === 'state' && m.finished === true; })
+  ]);
+  assert.equal(fins[0].state.result.winner, 0);
+  assert.equal(fins[0].ratingChanges.w.delta, 0);
+  assert.equal(fins[0].ratingChanges.b.delta, 0);
+
+  const me1 = await getApi('/api/club/me', p1.token);
+  assert.equal(me1.body.profile.stats.draws, 1);
+  assert.equal(me1.body.profile.stats.games, 1);
+  assert.equal(me1.body.profile.stats.winRate, 0);
+  assert.equal(me1.body.profile.season.points, 1);
+  assert.equal(me1.body.history[0].mode, 'matchmaking');
+  assert.equal(me1.body.history[0].result, 'draw');
+
+  ws1.close(); ws2.close();
+});
+
+test('clube: torneio mata-mata de 4 jogadores, semifinais, final e campeão', async function () {
+  const players = [];
+  for (let i = 0; i < 4; i++) players.push(await registerPlayer('T' + i));
+  const clients = [];
+  for (let i = 0; i < 4; i++) clients.push(await connect('torneio-' + i));
+  for (let i = 0; i < 4; i++) {
+    clients[i].send({ type: 'auth', token: players[i].token });
+    await clients[i].next('auth-ok');
+  }
+
+  const created = await postApi('/api/tournaments/create', { token: players[0].token, timeControl: 300 });
+  assert.equal(created.status, 200);
+  const tid = created.body.tournament.id;
+  assert.equal(created.body.tournament.status, 'open');
+  assert.equal(created.body.tournament.players.length, 1);
+  // já inscrito não cria outro
+  assert.equal((await postApi('/api/tournaments/create', { token: players[0].token })).body.code, 'ja-em-torneio');
+
+  for (let i = 1; i <= 2; i++) {
+    const joined = await postApi('/api/tournaments/join', { token: players[i].token, id: tid });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.body.tournament.status, 'open');
+  }
+  const listed = await getApi('/api/tournaments');
+  assert.ok(listed.body.tournaments.some(function (t) { return t.id === tid && t.status === 'open'; }));
+
+  const last = await postApi('/api/tournaments/join', { token: players[3].token, id: tid });
+  assert.equal(last.status, 200);
+  assert.equal(last.body.tournament.status, 'running');
+  assert.equal(last.body.tournament.matches.length, 3);
+
+  // semifinais: todos recebem 'start'; pretas de cada sala desistem
+  const semis = await Promise.all(clients.map(function (c) { return c.next('start', 5000); }));
+  const codes = Array.from(new Set(semis.map(function (s) { return s.code; })));
+  assert.equal(codes.length, 2);
+  const winners = [];
+  for (const code of codes) {
+    const idx = semis.findIndex(function (s) { return s.code === code && s.yourColor === 'b'; });
+    assert.ok(idx >= 0);
+    const wIdx = semis.findIndex(function (s) { return s.code === code && s.yourColor === 'w'; });
+    winners.push(clients[wIdx]);
+    clients[idx].send({ type: 'resign' });
+  }
+  await Promise.all(clients.map(function (c) { return c.next(function (m) { return m.type === 'state' && m.finished === true; }, 5000); }));
+
+  // final começa entre os vencedores
+  const finalStarts = await Promise.all(winners.map(function (c) { return c.next('start', 5000); }));
+  assert.equal(finalStarts[0].code, finalStarts[1].code);
+  assert.equal(finalStarts[0].tournamentId, tid);
+  assert.equal(finalStarts[0].origin, 'tournament');
+  assert.match(finalStarts[0].tournamentName, /Torneio Relâmpago/);
+  const finalBlackIdx = finalStarts.findIndex(function (s) { return s.yourColor === 'b'; });
+  const championClient = winners[1 - finalBlackIdx];
+  const championStart = finalStarts[1 - finalBlackIdx];
+  const championPlayerIdx = clients.indexOf(championClient);
+  const champion = players[championPlayerIdx];
+  const runner = players[clients.indexOf(winners[finalBlackIdx])];
+  assert.ok(championStart);
+
+  winners[finalBlackIdx].send({ type: 'resign' });
+  await Promise.all(winners.map(function (c) { return c.next(function (m) { return m.type === 'state' && m.finished === true; }, 5000); }));
+
+  // atualização do torneio chega aos jogadores
+  const update = await championClient.next(function (m) { return m.type === 'tournament-update' && /campeão/.test(m.message || ''); }, 5000);
+  assert.equal(update.tournamentId, tid);
+
+  const tours = (await getApi('/api/tournaments')).body.tournaments;
+  const done = tours.find(function (t) { return t.id === tid; });
+  assert.equal(done.status, 'finished');
+  assert.equal(done.champion.nickname, champion.nickname);
+  assert.equal(done.runnerUp.nickname, runner.nickname);
+  const finalMatch = done.matches.find(function (m) { return m.round === 2; });
+  assert.equal(finalMatch.winner.nickname, champion.nickname);
+
+  const champMe = await getApi('/api/club/me', champion.token);
+  assert.equal(champMe.body.profile.stats.tournamentsWon, 1);
+  assert.equal(champMe.body.profile.stats.games, 2);
+  assert.equal(champMe.body.profile.stats.wins, 2);
+  assert.ok(champMe.body.profile.honors.some(function (h) { return h.type === 'tournament' && /Campeão/.test(h.label); }));
+  assert.ok(champMe.body.profile.title);
+  assert.equal(champMe.body.history.length, 2);
+  assert.ok(champMe.body.history.every(function (h) { return h.mode === 'tournament' && h.tournamentId === tid; }));
+
+  const rank = (await getApi('/api/ranking')).body.ranking;
+  const champRank = rank.find(function (r) { return r.nickname === champion.nickname; });
+  assert.ok(champRank.rating > 1200);
+  assert.equal(champRank.tournamentsWon, 1);
+  assert.ok(champRank.title);
+
+  for (const c of clients) c.close();
+});

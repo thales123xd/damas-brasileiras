@@ -23,6 +23,7 @@
       </a>
       <nav class="topnav" aria-label="Navegação principal">
         <button class="nav-link active" id="navHome" type="button">Jogar</button>
+        <button class="nav-link" id="navClub" type="button">Clube</button>
         <button class="nav-link" id="navRules" type="button">Regras</button>
       </nav>
       <div class="top-actions">
@@ -149,6 +150,11 @@
                 <input id="joinCodeInput" class="code-input" type="text" maxlength="5" placeholder="CÓDIGO" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código da sala">
                 <button class="btn outline" id="btnJoinRoom" type="button">Entrar</button>
               </div>
+              <div class="online-ranked-row">
+                <button class="btn outline full" id="btnMatchmaking" type="button">Partida ranqueada (ELO)</button>
+                <div id="queueStatus" class="queue-status" hidden></div>
+              </div>
+              <p class="online-ranked-note">Contas cadastradas jogam valendo ELO e sobem no <button type="button" class="link-btn" data-open-club="ranking">ranking do clube</button>.</p>
             </article>
           </div>
         </section>
@@ -170,6 +176,26 @@
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </section>
+      </section>
+
+      <!-- ============================= TELA DO CLUBE ============================= -->
+      <section id="clubScreen" class="screen club-screen" hidden>
+        <div class="club-head">
+          <div class="club-head-copy">
+            <span class="eyebrow"><span class="eyebrow-dot"></span>Clube de jogadores</span>
+            <h1>Clube <em>Damas Brasil</em></h1>
+            <p class="club-lead">Ranking por ELO, estatísticas, histórico de partidas, amigos com desafios, torneios eliminatórios e temporadas mensais.</p>
+          </div>
+          <div id="clubProfileChip" class="club-profile-chip"></div>
+        </div>
+        <div class="club-tabs" id="clubTabs" role="tablist" aria-label="Seções do clube">
+          <button type="button" role="tab" class="club-tab active" data-club-tab="ranking" aria-selected="true">Ranking</button>
+          <button type="button" role="tab" class="club-tab" data-club-tab="seasons" aria-selected="false">Temporadas</button>
+          <button type="button" role="tab" class="club-tab" data-club-tab="friends" aria-selected="false">Amigos</button>
+          <button type="button" role="tab" class="club-tab" data-club-tab="tournaments" aria-selected="false">Torneios</button>
+          <button type="button" role="tab" class="club-tab" data-club-tab="profile" aria-selected="false">Meu perfil</button>
+        </div>
+        <div id="clubContent" class="club-content" aria-live="polite"></div>
       </section>
 
       <!-- ============================= TELA DE JOGO ============================= -->
