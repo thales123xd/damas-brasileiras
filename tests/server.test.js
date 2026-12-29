@@ -293,6 +293,43 @@ test('online: estouro de tempo encerra a partida e dá vitória ao adversário',
   b.close();
 });
 
+test('online: aceita a captura de 4 peças retornando à casa de origem e3', async function () {
+  const a = await connect('pdnW');
+  const b = await connect('pdnB');
+  a.send({ type: 'create', timeControl: 300 });
+  const created = await a.next('room-created');
+  b.send({ type: 'join', code: created.code });
+  await Promise.all([a.next('start'), b.next('start')]);
+
+  const pathOf = function (squares) { return squares.map(function (s) { return E.parseSquare(s); }); };
+  const moves = [
+    ['g3', 'h4'], ['f6', 'e5'],
+    ['e3', 'd4'], ['e7', 'f6'],
+    ['d4', 'c5'], ['b6', 'd4'],
+    ['d2', 'e3'], ['e5', 'f4']
+  ];
+  for (let i = 0; i < moves.length; i++) {
+    const client = i % 2 === 0 ? a : b;
+    client.send({ type: 'move', path: pathOf(moves[i]) });
+    await Promise.all([a.next('state'), b.next('state')]);
+  }
+
+  a.send({ type: 'move', path: pathOf(['e3', 'c5', 'e7', 'g5', 'e3']) });
+  const states = await Promise.all([a.next('state'), b.next('state')]);
+  const st = states[0].state;
+  assert.equal(st.turn, E.BLACK);
+  assert.equal(st.status, 'playing');
+  assert.equal(st.board[E.parseSquare('e3')], 1);
+  for (const sq of ['d4', 'd6', 'f6', 'f4']) assert.equal(st.board[E.parseSquare(sq)], 0);
+  const rec = st.moves[st.moves.length - 1];
+  assert.equal(rec.isCapture, true);
+  assert.deepEqual(rec.captures.map(E.squareName), ['d4', 'd6', 'f6', 'f4']);
+  assert.equal(rec.path[0], E.parseSquare('e3'));
+  assert.equal(rec.path[rec.path.length - 1], E.parseSquare('e3'));
+  a.close();
+  b.close();
+});
+
 // ------------------------------------------------------------------ contas de jogadores
 async function postApi(pathname, body) {
   const r = await fetch('http://127.0.0.1:' + PORT + pathname, {

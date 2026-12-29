@@ -603,6 +603,28 @@
     const ownPiece = piece !== 0 && E.sign(piece) === g.turn;
     const legalHere = ownPiece ? (v.movesByFrom.get(idx) || []) : [];
 
+    // Numa captura em andamento, um destino legal tem prioridade mesmo que a
+    // casa ainda mostre a peça que se move: a origem fica vazia durante a
+    // sequência e pode ser usada como pouso (inclusive o pouso final).
+    if (v.selectedFrom != null) {
+      const cands = currentCandidates();
+      const step = cands.filter(function (m) {
+        return m.path.length > v.prefix.length && m.path[v.prefix.length] === idx;
+      });
+      if (step.length) {
+        const newPrefix = v.prefix.concat([idx]);
+        const completed = step.filter(function (m) { return m.path.length === newPrefix.length; });
+        if (completed.length) {
+          commitMove(completed[0]);
+          return;
+        }
+        v.prefix = newPrefix;
+        Sound.play('select');
+        renderBoardHighlights(); renderStatus();
+        return;
+      }
+    }
+
     if (ownPiece) {
       if (!legalHere.length) { explainNoMovesForPiece(idx, piece); return; }
       if (v.selectedFrom === idx) {
@@ -625,30 +647,14 @@
     }
 
     if (v.selectedFrom == null) return;
-    const cands = currentCandidates();
-    const step = cands.filter(function (m) {
-      return m.path.length > v.prefix.length && m.path[v.prefix.length] === idx;
-    });
-    if (!step.length) {
-      Sound.play('illegal');
-      const selectedPiece = g.board[v.selectedFrom];
-      if (v.captureRequired && selectedPiece && Math.abs(selectedPiece) === 1 && Math.abs(piece) === 0) {
-        // dica genérica; o detalhamento por peça aparece ao clicar na peça
-        setHint('Lance inválido. Lembre-se da captura obrigatória e da Lei da Maioria.', 'danger', 2800);
-      } else {
-        setHint('Lance inválido. Escolha uma casa marcada.', 'danger', 2200);
-      }
-      return;
+    Sound.play('illegal');
+    const selectedPiece = g.board[v.selectedFrom];
+    if (v.captureRequired && selectedPiece && Math.abs(selectedPiece) === 1 && Math.abs(piece) === 0) {
+      // dica genérica; o detalhamento por peça aparece ao clicar na peça
+      setHint('Lance inválido. Lembre-se da captura obrigatória e da Lei da Maioria.', 'danger', 2800);
+    } else {
+      setHint('Lance inválido. Escolha uma casa marcada.', 'danger', 2200);
     }
-    const newPrefix = v.prefix.concat([idx]);
-    const completed = step.filter(function (m) { return m.path.length === newPrefix.length; });
-    if (completed.length) {
-      commitMove(completed[0]);
-      return;
-    }
-    v.prefix = newPrefix;
-    Sound.play('select');
-    renderBoardHighlights(); renderStatus();
   }
 
   function clearBoardForAnimation() {

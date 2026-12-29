@@ -37,3 +37,21 @@ test('IA: em posição sem lances retorna null', () => {
   const b = put(empty(), { a1: -2, c1: -2, e1: -2, g1: -2, b2: -1, d2: -1, f2: -1, h2: -1, h8: 2 });
   assert.equal(AI.search(b, E.BLACK, 'medium'), null);
 });
+
+test('IA: reconhece a captura de 4 peças retornando à origem e3', () => {
+  let st = E.createGame();
+  const pdnMoves = ['g3-h4', 'f6-e5', 'e3-d4', 'e7-f6', 'd4-c5', 'b6xd4', 'd2-e3', 'e5-f4'];
+  for (const token of pdnMoves) {
+    const r = E.playPath(st, token);
+    assert.ok(r, token);
+    st = r.state;
+  }
+  for (const level of ['easy', 'medium', 'hard']) {
+    const res = AI.search(st.board, st.turn, level, { timeLimit: 300 });
+    assert.ok(res && res.move, level);
+    assert.equal(res.move.captures.length, 4, level);
+    assert.equal(res.move.path[0], E.parseSquare('e3'), level);
+    assert.equal(res.move.path[res.move.path.length - 1], E.parseSquare('e3'), level);
+    assert.equal(E.playPath(st, res.move.path) !== null, true, level);
+  }
+});

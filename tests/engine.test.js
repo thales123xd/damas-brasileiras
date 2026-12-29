@@ -242,3 +242,100 @@ test('PDN/PDN exporta cabeçalhos, lances e resultado', () => {
   assert.match(pdn, /\[GameType "26,W,8,8,A0,0"\]/);
   assert.match(pdn, /1\. a3-b4 b6-a5 2\. b2-a3 d6-c5 \*/);
 });
+
+test('PDN real: captura de 4 peças retornando à casa de origem e3 (g3-h4 ... e5-f4)', () => {
+  // Sequência exata do PDN damas-brasil-20261228-2032.pgn:
+  // 1. g3-h4 f6-e5 2. e3-d4 e7-f6 3. d4-c5 b6xd4 4. d2-e3 e5-f4
+  const pdnMoves = ['g3-h4', 'f6-e5', 'e3-d4', 'e7-f6', 'd4-c5', 'b6xd4', 'd2-e3', 'e5-f4'];
+  let st = E.createGame();
+  for (const token of pdnMoves) {
+    const played = E.playPath(st, token);
+    assert.ok(played, 'lance do PDN deveria ser legal: ' + token);
+    st = played.state;
+  }
+
+  // 1. Posição reconstruída corretamente e 2. vez das brancas.
+  assert.equal(st.turn, E.WHITE);
+  assert.equal(st.status, 'playing');
+  assert.equal(st.moves.length, 8);
+  assert.equal(st.board[E.parseSquare('e3')], 1);
+  for (const sq of ['d4', 'd6', 'f6', 'f4']) {
+    assert.equal(st.board[E.parseSquare(sq)], -1, sq + ' deveria ter pedra preta');
+  }
+  for (const sq of ['c5', 'g3', 'd2', 'e5']) {
+    assert.equal(st.board[E.parseSquare(sq)], 0, sq + ' deveria estar vazia');
+  }
+
+  // 3. A captura iniciada em e3 é reconhecida.
+  const pieceCaptures = E.collectCapturesForPiece(st.board, st.turn, E.parseSquare('e3'));
+  assert.ok(pieceCaptures.length > 0);
+  assert.equal(Math.max(...pieceCaptures.map(m => m.captures.length)), 4);
+
+  // 4 e 5. A sequência e3-c5-e7-g5-e3 é legal e captura as quatro peças esperadas.
+  const legal = E.generateMoves(st.board, st.turn);
+  const target = legal.find(m => E.moveNotation(m) === 'e3xc5xe7xg5xe3');
+  assert.ok(target, 'e3xc5xe7xg5xe3 deveria ser legal');
+  assert.deepEqual(target.path.map(E.squareName), ['e3', 'c5', 'e7', 'g5', 'e3']);
+  assert.deepEqual(target.captures.map(E.squareName), ['d4', 'd6', 'f6', 'f4']);
+  assert.equal(target.captures.length, 4);
+  assert.equal(target.to, E.parseSquare('e3'));
+
+  // 6. Lei da Maioria: só as sequências de 4 capturas são legais; as de 3 somem.
+  assert.ok(legal.every(m => m.isCapture && m.captures.length === 4));
+  assert.ok(!legal.some(m => m.captures.length < 4));
+  assert.ok(pieceCaptures.every(m => m.captures.length === 4));
+
+  // 7. Nenhuma peça é capturada duas vezes.
+  assert.equal(new Set(target.captures).size, target.captures.length);
+  // A casa e3 aparece duas vezes no caminho (início e fim), mas as capturas são distintas.
+  assert.equal(target.path.filter(sq => sq === E.parseSquare('e3')).length, 2);
+
+  // Aplicação real do lance: histórico, tabuleiro final e desfazer preservado.
+  const applied = E.playPath(st, target.path);
+  assert.ok(applied);
+  const next = applied.state;
+  assert.equal(next.moves.length, 9);
+  assert.equal(next.turn, E.BLACK);
+  assert.equal(next.moves[8].isCapture, true);
+  assert.equal(next.moves[8].path[0], E.parseSquare('e3'));
+  assert.equal(next.moves[8].path[next.moves[8].path.length - 1], E.parseSquare('e3'));
+  assert.equal(next.board[E.parseSquare('e3')], 1);
+  for (const sq of ['c5', 'e7', 'g5']) assert.equal(next.board[E.parseSquare(sq)], 0);
+  for (const sq of ['d4', 'd6', 'f6', 'f4']) assert.equal(next.board[E.parseSquare(sq)], 0);
+  assert.equal(next.board.filter(p => p < 0).length, 8);
+  // a posição anterior continua intacta (base do desfazer)
+  assert.equal(st.moves.length, 8);
+  assert.equal(st.board[E.parseSquare('e3')], 1);
+  for (const sq of ['d4', 'd6', 'f6', 'f4']) assert.equal(st.board[E.parseSquare(sq)], -1);
+});
+
+test('Lei da Maioria: sequência de 4 (retornando a e3) vence captura alternativa de 1', () => {
+  const b = put(empty(), {
+    e3: 1, c3: 1, b4: -1,
+    d4: -1, d6: -1, f6: -1, f4: -1
+  });
+  const legal = E.generateMoves(b, E.WHITE);
+  assert.ok(legal.length > 0);
+  assert.ok(legal.every(m => m.from === E.parseSquare('e3') && m.captures.length === 4));
+  assert.ok(!legal.some(m => E.moveNotation(m) === 'c3xa5'));
+  assert.ok(legal.some(m => E.moveNotation(m) === 'e3xc5xe7xg5xe3'));
+});
+
+test('captura múltipla: dama voadora também pode voltar à casa de origem', () => {
+  const b = put(empty(), { e3: 2, d4: -1, d6: -1, f6: -1, f4: -1 });
+  const legal = E.generateMoves(b, E.WHITE);
+  assert.ok(legal.length > 0);
+  assert.ok(legal.every(m => m.captures.length === 4 && new Set(m.captures).size === 4));
+  const back = legal.find(m => E.moveNotation(m) === 'e3xc5xe7xg5xe3');
+  assert.ok(back, 'dama deveria poder terminar a sequência de volta em e3');
+  assert.equal(back.to, E.parseSquare('e3'));
+});
+
+test('captura múltipla: origem vazia não permite capturar a mesma peça duas vezes', () => {
+  // c3 captura b4 pousando em a5; b4 já foi capturada e continua bloqueando o salto de volta.
+  const b = put(empty(), { c3: 1, b4: -1 });
+  const legal = E.generateMoves(b, E.WHITE);
+  assert.deepEqual(nots(legal), ['c3xa5']);
+  assert.equal(legal[0].captures.length, 1);
+  assert.equal(new Set(legal[0].captures).size, 1);
+});

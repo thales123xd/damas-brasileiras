@@ -29,7 +29,7 @@ Para os testes automatizados (motor de regras, IA e servidor online):
 
 ```bash
 npm test
-# 30 testes
+# 36 testes
 ```
 
 ### Jogar sem o servidor

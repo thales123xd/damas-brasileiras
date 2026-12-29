@@ -83,6 +83,11 @@
     if (!piece || sign(piece) !== turn) return [];
     const kind = Math.abs(piece); // 1 = pedra, 2 = dama
     const results = [];
+    // A peça se move durante a sequência: a casa de origem fica vazia (pode ser
+    // atravessada, usada como pouso e até como casa final de uma captura).
+    // As peças adversárias já capturadas continuam no tabuleiro bloqueando até
+    // o fim do lance, e o capturedSet impede que sejam capturadas de novo.
+    const occupant = function (sq) { return sq === from ? 0 : board[sq]; };
 
     function dfs(cur, capturedSet, capturedList, path, extended) {
       const r = cur >> 3;
@@ -98,8 +103,8 @@
           if (!inBoard(lr, lf)) continue;
           const mid = mr * 8 + mf;
           const land = lr * 8 + lf;
-          const target = board[mid];
-          if (target !== 0 && sign(target) === -turn && !capturedSet.has(mid) && board[land] === 0) {
+          const target = occupant(mid);
+          if (target !== 0 && sign(target) === -turn && !capturedSet.has(mid) && occupant(land) === 0) {
             extended = true;
             capturedSet.add(mid);
             capturedList.push(mid);
@@ -115,7 +120,7 @@
           let cr = r + dr, cf = f + df;
           while (inBoard(cr, cf)) {
             const sq = cr * 8 + cf;
-            const cell = board[sq];
+            const cell = occupant(sq);
             if (cell === 0) {
               cr += dr;
               cf += df;
@@ -125,7 +130,7 @@
             let lr = cr + dr, lf = cf + df;
             while (inBoard(lr, lf)) {
               const land = lr * 8 + lf;
-              if (board[land] !== 0) break; // peças capturadas continuam bloqueando até o fim do lance
+              if (occupant(land) !== 0) break; // peças capturadas continuam bloqueando até o fim do lance
               extended = true;
               capturedSet.add(sq);
               capturedList.push(sq);
