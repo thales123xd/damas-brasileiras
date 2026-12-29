@@ -89,6 +89,9 @@ test('HTTP: site estático, health check e bloqueio de arquivos internos', async
   assert.match(html, /Damas Brasil/);
   const js = await fetch('http://127.0.0.1:' + PORT + '/js/engine.js');
   assert.equal(js.status, 200);
+  const analysis = await fetch('http://127.0.0.1:' + PORT + '/js/analysis.js');
+  assert.equal(analysis.status, 200);
+  assert.match(await analysis.text(), /DamasAnalysis/);
   const css = await fetch('http://127.0.0.1:' + PORT + '/css/styles.css');
   assert.equal(css.status, 200);
   const bad = await fetch('http://127.0.0.1:' + PORT + '/server.js');

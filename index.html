@@ -112,13 +112,15 @@
                 <span class="mode-tag">Mais jogado</span>
               </div>
               <h3>Contra a CPU</h3>
-              <p>Treine aberturas, cálculo de capturas e finais contra uma IA que respeita a Lei da Maioria.</p>
+              <p>Treine aberturas, cálculo de capturas e finais contra uma IA que respeita a Lei da Maioria — ou jogue no modo Treinador e veja a avaliação de cada lance.</p>
               <div class="field-row">
                 <span class="field-label">Nível</span>
-                <div class="segmented small" id="levelPills" role="radiogroup" aria-label="Nível da CPU">
+                <div class="segmented small level-pills" id="levelPills" role="radiogroup" aria-label="Nível da CPU">
                   <button type="button" role="radio" data-level="easy" aria-checked="false">Fácil</button>
                   <button type="button" role="radio" data-level="medium" aria-checked="true" class="active">Médio</button>
                   <button type="button" role="radio" data-level="hard" aria-checked="false">Difícil</button>
+                  <button type="button" role="radio" data-level="master" aria-checked="false">Mestre</button>
+                  <button type="button" role="radio" data-level="coach" aria-checked="false">Treinador</button>
                 </div>
               </div>
               <div class="field-row">
@@ -225,9 +227,10 @@
   <div id="toastWrap" class="toast-wrap" aria-live="polite" aria-atomic="false"></div>
   <div id="modalRoot" class="modal-root" hidden></div>
 
-  <script src="js/engine.js?v=1"></script>
-  <script src="js/ai.js?v=1"></script>
-  <script src="js/audio.js?v=1"></script>
-  <script src="js/app.js?v=1"></script>
+  <script src="js/engine.js?v=2"></script>
+  <script src="js/ai.js?v=2"></script>
+  <script src="js/analysis.js?v=2"></script>
+  <script src="js/audio.js?v=2"></script>
+  <script src="js/app.js?v=2"></script>
 </body>
 </html>

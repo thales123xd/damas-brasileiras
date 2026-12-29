@@ -6,6 +6,7 @@
 
   const E = window.DamasEngine;
   const AI = window.DamasAI;
+  const Analysis = window.DamasAnalysis;
   const Sound = window.DamasSound;
 
   // ------------------------------------------------------------------ utilidades
@@ -25,7 +26,9 @@
   function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
 
   const CROWN_SVG = '<svg class="crown" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.4-9-4.4 3.7L12 5l-3.2 7.7L4.4 9z" fill="#f0b94f" stroke="#7a4e0d" stroke-width="1.1" stroke-linejoin="round"/><rect x="3.2" y="18.6" width="17.6" height="2.4" rx="1.1" fill="#f6d88a" stroke="#7a4e0d" stroke-width="1"/></svg>';
-  const LEVEL_NAMES = { easy: 'Fácil', medium: 'Médio', hard: 'Difícil' };
+  const LEVEL_NAMES = { easy: 'Fácil', medium: 'Médio', hard: 'Difícil', master: 'Mestre', coach: 'Treinador' };
+  const CPU_TIME_LIMITS = { medium: 650, hard: 1500, coach: 850, master: 2200 };
+  const CPU_MIN_DELAY = { easy: 480, medium: 420, hard: 260, coach: 420, master: 220 };
   const TIME_LABELS = { 0: 'Sem limite', 300: '5 min', 600: '10 min', 900: '15 min', 1800: '30 min' };
 
   // ------------------------------------------------------------------ preferências
@@ -103,6 +106,13 @@
       reconnectAttempts: 0, pending: null, serverOffline: undefined, needsRejoin: false,
       reconnectTimer: null, lastDiscShown: null
     },
+    analysis: {
+      token: null, running: false, result: null, error: null,
+      progress: { done: 0, total: 0 }
+    },
+    moveRatings: [],
+    coach: { seq: 0, pending: false, last: null },
+    gameId: 0,
     modal: null,
     confirmCallback: null,
     clockUi: { lastTickSecond: null, lastTickColor: null }
@@ -913,6 +923,231 @@
       if (app.modal) return;
       showResultModal();
     }, 700);
+    startPostGameAnalysis(next);
+  }
+
+  // ------------------------------------------------------------------ calculadora de lances e modo Treinador
+  function resetAnalysisTracking() {
+    if (app.analysis && app.analysis.token && typeof app.analysis.token.cancel === 'function') {
+      try { app.analysis.token.cancel(); } catch (e) {}
+    }
+    app.gameId = (app.gameId || 0) + 1;
+    app.analysis = { token: null, running: false, result: null, error: null, progress: { done: 0, total: 0 } };
+    app.moveRatings = [];
+    app.coach.seq++;
+    app.coach.pending = false;
+    app.coach.last = null;
+  }
+
+  function ratingBadgeHtml(key, extraClass) {
+    const info = Analysis && Analysis.RATINGS[key] ? Analysis.RATINGS[key] : { label: String(key || ''), description: '' };
+    return '<span class="rating-badge rating-' + escapeHTML(key || 'boa') + (extraClass ? ' ' + extraClass : '') +
+      '" title="' + escapeHTML(info.description || '') + '">' + escapeHTML(info.label) + '</span>';
+  }
+
+  function analysisButtonLabel() {
+    const a = app.analysis;
+    if (a.running) return 'Analisando lances… ' + a.progress.done + '/' + a.progress.total;
+    if (a.result) return 'Ver análise dos lances';
+    return 'Analisar lances';
+  }
+
+  function analysisSummaryHtml(summary) {
+    if (!summary) return '';
+    const keys = ['genial', 'brilhante', 'impreciso', 'fracasso', 'boa'];
+    let html = '<div class="analysis-summary" aria-label="Resumo da análise">';
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const label = Analysis && Analysis.RATINGS[key] ? Analysis.RATINGS[key].label : key;
+      html += '<div class="analysis-stat rating-box-' + key + '"><span class="analysis-stat-label">' + escapeHTML(label) +
+        '</span><span class="analysis-stat-value">' + (summary.counts && summary.counts[key] ? summary.counts[key] : 0) + '</span></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function analysisRowsHtml(results) {
+    if (!results || !results.length) {
+      return '<div class="analysis-empty">Nenhum lance para analisar nesta partida.</div>';
+    }
+    let html = '';
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      const meta = [];
+      const relevantLoss = r.loss >= 20;
+      if (relevantLoss) {
+        const pieces = r.loss / 100;
+        meta.push('perdeu ' + (pieces >= 1 ? pieces.toFixed(1) : pieces.toFixed(2)).replace('.', ',') + ' de vantagem');
+      }
+      if (relevantLoss && r.bestNotation && r.bestNotation !== r.notation) meta.push('melhor: ' + r.bestNotation);
+      if (r.sacrifice) meta.push('sacrifício');
+      if (r.forcedWin) meta.push('vitória forçada');
+      const moveNo = r.colorKey === 'w' ? (r.moveNumber + '.') : '';
+      html += '<div class="analysis-item">' +
+        '<span class="analysis-no">' + moveNo + '</span>' +
+        '<span class="analysis-dot ' + escapeHTML(r.colorKey) + '" aria-hidden="true"></span>' +
+        '<span class="analysis-san">' + escapeHTML(r.notation) + '</span>' +
+        ratingBadgeHtml(r.rating, 'sm') +
+        '<span class="analysis-meta">' + escapeHTML(meta.length ? meta.join(' · ') : (r.loss < 5 ? 'melhor lance' : 'jogada sólida')) + '</span>' +
+        '</div>';
+    }
+    return html;
+  }
+
+  function analysisModalHtml() {
+    const a = app.analysis;
+    let partial = a.result ? a.result.moves : app.moveRatings.filter(Boolean);
+    const summary = a.result ? a.result.summary : (Analysis ? Analysis.summarize(partial) : null);
+    let progressHtml = '';
+    if (a.running) {
+      const total = Math.max(1, a.progress.total || 0);
+      const pct = Math.max(0, Math.min(100, Math.round((a.progress.done || 0) / total * 100)));
+      progressHtml = '<div class="analysis-progress">' +
+        '<div class="analysis-progress-head"><span>Analisando lance ' + (a.progress.done || 0) + ' de ' + (a.progress.total || 0) + '…</span><span>' + pct + '%</span></div>' +
+        '<div class="analysis-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><i style="width:' + pct + '%"></i></div>' +
+        '</div>';
+    }
+    let errorHtml = '';
+    if (a.error) {
+      errorHtml = '<div class="status-callout danger"><span class="callout-icon" aria-hidden="true">!</span><span>Não foi possível concluir a análise: ' + escapeHTML(a.error) + '</span></div>';
+    }
+    const rows = analysisRowsHtml(partial);
+    const actions = '<div class="modal-actions">' +
+      (a.running ? '' : '<button class="btn ghost" type="button" data-action="reanalyze">Recalcular</button>') +
+      '<button class="btn primary" type="button" data-modal-close>Fechar</button></div>';
+    return '<div class="modal-head">' +
+        '<div><span class="eyebrow">Calculadora de lances</span><h2>Análise da partida</h2></div>' +
+        '<button class="icon-close" type="button" data-modal-close aria-label="Fechar análise">×</button>' +
+      '</div>' +
+      '<p class="modal-lead">Cada lance foi comparado com a melhor jogada encontrada pela IA na mesma posição. ' +
+        'Jogadas excepcionais recebem <strong>Genial</strong> ou <strong>Brilhante</strong>; perdas de vantagem aparecem como <strong>Impreciso</strong> ou <strong>Fracasso</strong>.</p>' +
+      progressHtml + errorHtml + analysisSummaryHtml(summary) +
+      '<div class="analysis-list">' + rows + '</div>' + actions;
+  }
+
+  function updateAnalysisModalUI() {
+    if (!app.modal || app.modal.kind !== 'analysis') return;
+    const root = $('#modalRoot');
+    const card = root ? root.querySelector('.modal-card') : null;
+    if (!card) return;
+    const scroll = card.scrollTop;
+    card.innerHTML = analysisModalHtml();
+    card.scrollTop = scroll;
+  }
+
+  function openAnalysisModal() {
+    if (!app.game || app.game.status !== 'finished') return;
+    if (!app.analysis.running && !app.analysis.result) startPostGameAnalysis(app.game);
+    if (!app.game.moves || !app.game.moves.length) {
+      if (!app.analysis.result && Analysis) {
+        app.analysis.result = { moves: [], summary: Analysis.summarize([]) };
+        app.analysis.running = false;
+        app.analysis.progress = { done: 0, total: 0 };
+      }
+    }
+    openModal(analysisModalHtml(), { label: 'Calculadora de lances', cardClass: 'analysis-card' });
+    if (app.modal) app.modal.kind = 'analysis';
+  }
+
+  function updateAnalysisButtonLabels() {
+    const label = analysisButtonLabel();
+    const buttons = document.querySelectorAll('[data-action="open-analysis"]');
+    for (let i = 0; i < buttons.length; i++) {
+      if (buttons[i].textContent !== label) buttons[i].textContent = label;
+    }
+  }
+
+  function startPostGameAnalysis(game) {
+    if (!Analysis) return;
+    if (app.analysis && app.analysis.token && typeof app.analysis.token.cancel === 'function') {
+      try { app.analysis.token.cancel(); } catch (e) {}
+    }
+    app.coach.seq++;
+    app.coach.pending = false;
+    app.coach.last = null;
+    if (!game || !game.moves || !game.moves.length) {
+      app.analysis = { token: null, running: false, result: { moves: [], summary: Analysis.summarize([]) }, error: null, progress: { done: 0, total: 0 } };
+      app.moveRatings = [];
+      return;
+    }
+    const gameId = app.gameId;
+    const total = game.moves.length;
+    app.analysis = { token: null, running: true, result: null, error: null, progress: { done: 0, total: total } };
+    app.moveRatings = [];
+    let token;
+    try {
+      token = Analysis.analyzeGameAsync(game, { maxDepth: 7, timeLimit: 90 }, function (p) {
+        if (gameId !== app.gameId) return;
+        app.analysis.progress = { done: p.done, total: p.total };
+        if (p.result) app.moveRatings[p.result.index] = p.result;
+        if (app.screen === 'game') renderMoves();
+        updateAnalysisButtonLabels();
+        updateAnalysisModalUI();
+      }, function (done) {
+        if (gameId !== app.gameId) return;
+        app.analysis.running = false;
+        app.analysis.token = null;
+        if (done && done.error) {
+          app.analysis.error = done.error.message || String(done.error);
+        } else if (done) {
+          app.analysis.result = done;
+          app.moveRatings = (done.moves || []).slice();
+        }
+        app.analysis.progress = { done: app.analysis.progress.total || total, total: app.analysis.progress.total || total };
+        if (app.screen === 'game') { renderMoves(); renderActions(); }
+        updateAnalysisButtonLabels();
+        updateAnalysisModalUI();
+      });
+      app.analysis.token = token;
+    } catch (err) {
+      app.analysis.running = false;
+      app.analysis.error = (err && err.message) || String(err);
+    }
+  }
+
+  function coachFeedbackHtml(r) {
+    const info = Analysis && Analysis.RATINGS[r.rating] ? Analysis.RATINGS[r.rating] : null;
+    let detail = info ? info.description : '';
+    if ((r.rating === 'impreciso' || r.rating === 'fracasso') && r.bestNotation && r.bestNotation !== r.notation) {
+      detail += ' Melhor era <strong>' + escapeHTML(r.bestNotation) + '</strong>.';
+    }
+    return '<div class="status-callout coach-callout coach-' + escapeHTML(r.rating) + '">' +
+      '<span class="callout-icon" aria-hidden="true">★</span><span>' +
+        '<span class="coach-line"><strong>Lance ' + escapeHTML(r.notation) + ':</strong> ' + ratingBadgeHtml(r.rating, 'sm') + '</span>' +
+        '<span class="coach-detail">' + detail + '</span>' +
+      '</span></div>';
+  }
+
+  function analyzeCoachMove(beforeState, playedMove, plyIndex) {
+    if (!Analysis) return;
+    const gameId = app.gameId;
+    const seq = ++app.coach.seq;
+    app.coach.pending = true;
+    app.coach.last = null;
+    if (app.screen === 'game') renderStatus();
+    setTimeout(function () {
+      if (seq !== app.coach.seq || gameId !== app.gameId) return;
+      if (app.mode !== 'cpu' || app.cpu.level !== 'coach') return;
+      let res = null;
+      try {
+        res = Analysis.analyzeMove(beforeState, playedMove, { maxDepth: 6, timeLimit: 120 });
+      } catch (e) { res = null; }
+      if (seq !== app.coach.seq || gameId !== app.gameId) return;
+      app.coach.pending = false;
+      app.coach.last = res;
+      if (res) {
+        app.moveRatings[plyIndex] = res;
+        if (res.rating === 'fracasso') {
+          toast('Treinador: Fracasso em ' + res.notation + (res.bestNotation && res.bestNotation !== res.notation ? '. Melhor era ' + res.bestNotation + '.' : ''), 'error', 4200);
+        } else if (res.rating === 'impreciso') {
+          toast('Treinador: Impreciso em ' + res.notation + (res.bestNotation && res.bestNotation !== res.notation ? '. Melhor era ' + res.bestNotation + '.' : ''), 'info', 3600);
+        } else if (res.rating === 'genial' || res.rating === 'brilhante') {
+          toast('Treinador: ' + res.ratingLabel + '! ' + res.notation, 'success', 3400);
+          Sound.play('notify');
+        }
+      }
+      if (app.screen === 'game') { renderStatus(); renderMoves(); }
+    }, 0);
   }
 
   // ------------------------------------------------------------------ CPU
@@ -952,7 +1187,7 @@
   }
 
   function requestCpuMove(board, turn, level, cb) {
-    const options = level === 'hard' ? { timeLimit: 1500 } : level === 'medium' ? { timeLimit: 650 } : {};
+    const options = CPU_TIME_LIMITS[level] ? { timeLimit: CPU_TIME_LIMITS[level] } : {};
     const worker = ensureWorker();
     if (worker) {
       const id = ++app.cpu.workerSeq;
@@ -983,7 +1218,7 @@
 
     requestCpuMove(boardCopy, turn, level, function (res) {
       if (seq !== app.cpu.thinkSeq) return;
-      const minDelay = level === 'easy' ? 480 : level === 'medium' ? 420 : 260;
+      const minDelay = CPU_MIN_DELAY[level] || 300;
       const wait = Math.max(0, minDelay - (nowPerf() - startedAt));
       app.cpu.timer = setTimeout(function () {
         app.cpu.timer = null;
@@ -1030,6 +1265,7 @@
     closeModal(false);
     clearHint(); cancelCpu();
     resetResultTracking();
+    resetAnalysisTracking();
     app.mode = 'local';
     app.undoStack = [];
     app.clock = createLocalClock(settings.time);
@@ -1048,6 +1284,7 @@
     closeModal(false);
     clearHint(); cancelCpu();
     resetResultTracking();
+    resetAnalysisTracking();
     app.mode = 'cpu';
     app.undoStack = [];
     app.cpu.level = settings.level;
@@ -1068,6 +1305,7 @@
 
   function exitToHome(message) {
     cancelCpu(); clearHint();
+    resetAnalysisTracking();
     app.view.animToken = (app.view.animToken || 0) + 1; app.view.busy = false;
     app.game = null; app.clock = null; app.mode = null; app.undoStack = [];
     app.online.movePending = false;
@@ -1172,7 +1410,16 @@
   function moveSpanHtml(rec, index, total) {
     const text = rec.path.map(E.squareName).join(rec.isCapture ? 'x' : '-');
     const cls = 'move-san' + (rec.isCapture ? ' capture' : '') + (index === total - 1 ? ' latest' : '');
-    return '<span class="' + cls + '">' + escapeHTML(text) + '</span>';
+    const rating = app.moveRatings[index];
+    let badge = '';
+    if (rating) {
+      const info = Analysis && Analysis.RATINGS[rating.rating] ? Analysis.RATINGS[rating.rating] : null;
+      const label = info ? info.label : rating.rating;
+      const pieces = (Number(rating.loss) || 0) / 100;
+      const title = label + ((Number(rating.loss) || 0) >= 20 ? ' · perdeu ' + (pieces >= 1 ? pieces.toFixed(1) : pieces.toFixed(2)).replace('.', ',') + ' de vantagem' : '');
+      badge = '<span class="move-rating rating-' + escapeHTML(rating.rating) + '" title="' + escapeHTML(title) + '">' + escapeHTML(label) + '</span>';
+    }
+    return '<span class="' + cls + '"><span class="move-text">' + escapeHTML(text) + '</span>' + badge + '</span>';
   }
 
   function renderMoves() {
@@ -1228,7 +1475,7 @@
       html += '<div class="status-eyebrow">Partida encerrada · ' + E.resultString(r) + '</div>';
       html += '<h2 class="status-title">' + escapeHTML(resultTitle()) + '</h2>';
       html += '<p class="status-text">' + escapeHTML(E.terminationLabel(r)) + '.</p>';
-      html += '<div class="status-callout result-win"><span class="callout-icon" aria-hidden="true">★</span><span>' + escapeHTML(reason) + '. Baixe o PGN ou inicie outra partida.</span></div>';
+      html += '<div class="status-callout result-win"><span class="callout-icon" aria-hidden="true">★</span><span>' + escapeHTML(reason) + '. Baixe o PGN, veja a análise dos lances ou inicie outra partida.</span></div>';
       el.innerHTML = html;
       return;
     }
@@ -1265,6 +1512,16 @@
     } else if (v.captureRequired) {
       const n = v.maxCaptures;
       html += '<div class="status-callout"><span class="callout-icon" aria-hidden="true">⚡</span><span>Captura obrigatória: máximo de <strong>' + n + ' peça' + (n > 1 ? 's' : '') + '</strong> (Lei da Maioria).</span></div>';
+    }
+
+    if (app.mode === 'cpu' && app.cpu.level === 'coach') {
+      if (app.coach.pending) {
+        html += '<div class="status-callout info coach-callout"><span class="callout-icon" aria-hidden="true">…</span><span>Treinador analisando seu lance…</span></div>';
+      } else if (app.coach.last) {
+        html += coachFeedbackHtml(app.coach.last);
+      } else {
+        html += '<div class="status-callout info coach-callout"><span class="callout-icon" aria-hidden="true">★</span><span><strong>Modo Treinador:</strong> cada lance seu será avaliado após a jogada.</span></div>';
+      }
     }
 
     if (app.mode === 'online') {
@@ -1305,7 +1562,9 @@
         const canUndo = app.undoStack.length > 0;
         const note = app.mode === 'local'
           ? 'Captura obrigatória e Lei da Maioria são aplicadas automaticamente.'
-          : 'Você joga com as ' + colorName(app.cpu.humanColor) + ' · CPU no nível ' + LEVEL_NAMES[app.cpu.level] + '.';
+          : (app.cpu.level === 'coach'
+            ? 'Você joga com as ' + colorName(app.cpu.humanColor) + ' · Treinador avalia cada lance seu após a jogada.'
+            : 'Você joga com as ' + colorName(app.cpu.humanColor) + ' · CPU no nível ' + LEVEL_NAMES[app.cpu.level] + '.');
         html = '<div class="actions-grid">' +
           actionButton('undo', 'Desfazer', 'ghost sm', !canUndo) +
           actionButton('resign', 'Desistir', 'ghost sm') +
@@ -1315,9 +1574,10 @@
       } else {
         html = '<div class="actions-grid">' +
           actionButton('new-game', app.mode === 'local' ? 'Jogar novamente' : 'Revanche contra a CPU', 'primary sm span-2') +
+          actionButton('open-analysis', escapeHTML(analysisButtonLabel()), 'ghost sm span-2') +
           actionButton('download-pgn', 'Baixar PGN', 'ghost sm') +
           actionButton('go-home', 'Menu', 'ghost sm') +
-          '</div><p class="action-note">Baixe a partida em PGN (PDN, GameType 26) para guardar ou analisar.</p>';
+          '</div><p class="action-note">Baixe a partida em PGN (PDN, GameType 26) ou veja a calculadora de lances.</p>';
       }
     } else if (app.mode === 'online') {
       const on = app.online;
@@ -1345,9 +1605,10 @@
         else if (on.rematchOpponentRequested) { label = 'Aceitar revanche'; }
         html = '<div class="actions-grid">' +
           actionButton('rematch', label, cls, disabled) +
+          actionButton('open-analysis', escapeHTML(analysisButtonLabel()), 'ghost sm span-2') +
           actionButton('download-pgn', 'Baixar PGN', 'ghost sm') +
           actionButton('leave-room', 'Sair da sala', 'ghost sm') +
-          '</div><p class="action-note">A revanche troca as cores e reinicia o relógio. A partida é validada no servidor.</p>';
+          '</div><p class="action-note">A revanche troca as cores e reinicia o relógio. Veja também a calculadora de lances desta partida.</p>';
       }
     }
     el.innerHTML = html;
@@ -1390,6 +1651,7 @@
       '</div>' +
       '<p class="modal-lead">' + escapeHTML(E.terminationLabel(r)) + '.</p>' +
       '<div class="modal-actions">' + again +
+        '<button class="btn ghost" type="button" data-action="open-analysis">' + escapeHTML(analysisButtonLabel()) + '</button>' +
         '<button class="btn ghost" type="button" data-action="download-pgn">Baixar PGN</button>' + third +
       '</div>';
   }
@@ -1459,6 +1721,10 @@
       app.clock.lastTs = nowPerf();
     }
     resetResultTracking();
+    app.moveRatings = app.moveRatings.slice(0, snap.state.moves.length);
+    app.coach.seq++;
+    app.coach.pending = false;
+    app.coach.last = null;
     applyGameState(E.cloneState(snap.state), { instant: true, keepClock: true, sound: false });
     resetResultTracking();
     Sound.play('undo');
@@ -1893,6 +2159,7 @@
   function startOnlineGame(state, opts) {
     const o = opts || {};
     cancelCpu(); clearHint();
+    resetAnalysisTracking();
     app.mode = 'online';
     app.undoStack = []; app.clock = null;
     resetResultTracking();
@@ -2105,6 +2372,9 @@
     if (app.mode === 'online') { sendOnlineMove(move); return; }
     if (app.mode === 'cpu' && app.game.turn !== app.cpu.humanColor) return;
     if (!canControlTurn(app.game.turn)) return;
+    const isCoachMove = app.mode === 'cpu' && app.cpu.level === 'coach' && app.game.turn === app.cpu.humanColor;
+    const coachBefore = isCoachMove ? E.cloneState(app.game) : null;
+    const coachPly = isCoachMove ? app.game.moves.length : -1;
     const played = E.playPath(app.game, move.path.slice());
     if (!played) { Sound.play('illegal'); return; }
     if (app.mode === 'local' || app.mode === 'cpu') {
@@ -2116,6 +2386,7 @@
     }
     clearHint();
     applyGameState(played.state, { animate: true, sound: true });
+    if (isCoachMove && played.state.status !== 'finished') analyzeCoachMove(coachBefore, played.move, coachPly);
   }
 
   function offerDrawOnline() {
@@ -2227,6 +2498,13 @@
         break;
       }
       case 'go-home': closeModal(false); exitToHome(); break;
+      case 'open-analysis': openAnalysisModal(); break;
+      case 'reanalyze':
+        if (app.game && app.game.status === 'finished') {
+          startPostGameAnalysis(app.game);
+          updateAnalysisModalUI();
+        }
+        break;
       case 'download-pgn': downloadPdn(); break;
       case 'offer-draw': offerDrawOnline(); break;
       case 'draw-accept': respondDrawOnline(true); break;

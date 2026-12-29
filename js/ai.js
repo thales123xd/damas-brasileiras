@@ -14,7 +14,9 @@
   const LEVELS = {
     easy: { maxDepth: 2, timeLimit: 140, randomness: 0.45, blunderWindow: 90, randomMoveChance: 0.22 },
     medium: { maxDepth: 8, timeLimit: 520, randomness: 0, blunderWindow: 0, randomMoveChance: 0 },
-    hard: { maxDepth: 18, timeLimit: 1500, randomness: 0, blunderWindow: 0, randomMoveChance: 0 }
+    hard: { maxDepth: 18, timeLimit: 1500, randomness: 0, blunderWindow: 0, randomMoveChance: 0 },
+    coach: { maxDepth: 12, timeLimit: 850, randomness: 0, blunderWindow: 0, randomMoveChance: 0 },
+    master: { maxDepth: 24, timeLimit: 2200, randomness: 0, blunderWindow: 0, randomMoveChance: 0 }
   };
 
   // ---------------------------------------------------------------- avaliação
@@ -317,7 +319,66 @@
     return bestScore;
   }
 
-  const AI = { LEVELS, evaluate, search, MATE };
+  // Avalia todos os lances legais da posição com profundidade uniforme, para a
+  // calculadora de lances e para o feedback ao vivo do modo Treinador.
+  // Retorna scores sempre do ponto de vista de quem move (turn).
+  function evaluateAllMoves(board, turn, options) {
+    const cfg = Object.assign({ maxDepth: 7, timeLimit: 110 }, options || {});
+    const start = now();
+    const deadline = start + Math.max(1, Number(cfg.timeLimit) || 1);
+    const rootMoves = E.generateMoves(board, turn);
+    const count = rootMoves.length;
+    if (count === 0) return { moves: [], depth: 0, timeMs: now() - start };
+
+    function staticScore(m) {
+      // Avaliação estática depois do lance, do ponto de vista de quem moveu.
+      const child = E.applyMove(board, m);
+      return evaluate(child) * turn;
+    }
+
+    let scores = rootMoves.map(staticScore);
+    let completedDepth = 0;
+    const tt = new Map();
+    const history = new Int32Array(4096);
+    const killers = new Array(64).fill(null).map(function () { return [0, 0]; });
+    const self = { deadline: deadline, tt: tt, history: history, killers: killers, nodes: 0, turn: turn };
+    self.tick = function () {
+      self.nodes++;
+      if ((self.nodes & 255) === 0 && now() > deadline) throw TIMEOUT;
+    };
+    const rootHash = hashBoard(board, turn);
+
+    for (let depth = 1; depth <= cfg.maxDepth; depth++) {
+      const depthScores = new Array(count);
+      let timedOut = false;
+      for (let i = 0; i < count; i++) {
+        if (now() > deadline) { timedOut = true; break; }
+        const m = rootMoves[i];
+        const child = applyWithHash(board, m, turn, rootHash);
+        try {
+          depthScores[i] = -negamax(self, child.board, -turn, depth - 1, -INF, INF, 1, child.hash);
+        } catch (err) {
+          if (err !== TIMEOUT) throw err;
+          timedOut = true;
+          break;
+        }
+      }
+      if (timedOut) break;
+      scores = depthScores;
+      completedDepth = depth;
+      // Todos os lances com resultado de vitória/derrota forçada: não precisa aprofundar.
+      if (scores.every(function (s) { return Math.abs(s) > MATE - 500; })) break;
+      if (now() > deadline) break;
+    }
+
+    return {
+      moves: rootMoves.map(function (move, i) { return { move: move, score: scores[i] }; }),
+      depth: completedDepth,
+      timeMs: now() - start
+    };
+  }
+
+  const AI = { LEVELS, evaluate, search, evaluateAllMoves, MATE };
   root.DamasAI = AI;
   if (typeof module !== 'undefined' && module.exports) module.exports = AI;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

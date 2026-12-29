@@ -3,8 +3,10 @@
 Site completo de **damas brasileiras (64 casas)** com regras oficiais, captura obrigatória e Lei da Maioria. Feito em **HTML, CSS e JavaScript puros** (sem frameworks e sem dependências npm), com:
 
 - **2 jogadores no mesmo dispositivo** (partida local)
-- **Contra a CPU** em 3 níveis (Fácil, Médio, Difícil) e escolha de cor
+- **Contra a CPU** em 5 níveis (Fácil, Médio, Difícil, Mestre e Treinador) e escolha de cor
 - **Online por link de convite** (salas com código de 5 caracteres, relógio autoritativo no servidor, reconexão, proposta de empate, revanche com troca de cores e vitória por desconexão)
+- **Calculadora de lances pós-partida** (local, CPU e online): avalia cada lance e o classifica como **Genial**, **Brilhante**, **Impreciso**, **Fracasso** ou **Boa**, com resumo e melhor jogada alternativa
+- **Modo Treinador**: joga contra a CPU e mostra ao vivo a classificação de cada lance seu, como um treinador
 - **Contas de jogador** com apelido e senha, salvas pelo `server.js` (senhas com hash scrypt + sal), para mostrar o apelido nas partidas online e no PGN
 - Relógio (5, 10, 15, 30 min ou sem limite), sons, animações, destaques de captura, desfazer, histórico de lances e **download da partida em PGN/PDN**
 
@@ -29,7 +31,7 @@ Para os testes automatizados (motor de regras, IA e servidor online):
 
 ```bash
 npm test
-# 36 testes
+# 42 testes
 ```
 
 ### Jogar sem o servidor
@@ -76,8 +78,20 @@ Dois jogadores alternam lances no mesmo tabuleiro. O relógio corre para o lado 
 - **Fácil**: joga rápido, com imprecisão proposital.
 - **Médio**: busca mais profunda (limite de ~0,65 s).
 - **Difícil**: busca mais profunda e estável (limite de ~1,5 s).
+- **Mestre**: CPU mais forte, com busca profunda (limite de ~2,2 s).
+- **Treinador**: joga em nível forte e, após cada lance seu, mostra ao vivo a classificação (Genial, Brilhante, Impreciso, Fracasso ou Boa), com a melhor alternativa quando houve erro.
 
 A IA roda em um **Web Worker** (`js/ai-worker.js`) quando a página é servida por HTTP, mantendo a interface fluida; se o Worker não estiver disponível, a mesma busca roda na thread principal. Você pode escolher jogar de Brancas (começa) ou Pretas (a CPU abre). **Desfazer** volta ao estado anterior ao seu último lance (desfazendo também a resposta da CPU).
+
+### Calculadora de lances (pós-partida)
+
+Ao terminar **qualquer partida** (local, contra a CPU ou online), o app inicia automaticamente a análise de todos os lances em segundo plano. O botão **Analisar lances** (no painel de ações e no modal de resultado) abre o resumo com:
+
+- contagem de lances **Genial**, **Brilhante**, **Impreciso**, **Fracasso** e **Boa**;
+- lista de todos os lances com a classificação, a perda estimada de vantagem e a melhor jogada da IA quando o lance não foi o melhor;
+- possibilidade de recalcular a análise.
+
+Como funciona (`js/analysis.js`): para cada posição antes do lance, a IA (`js/ai.js`, `evaluateAllMoves`) avalia **todos os lances legais** com a mesma profundidade e compara o lance jogado com o melhor. A diferença de avaliação (em centipeões, com pedra = 100) define a nota: perda de pelo menos uma pedra é **Fracasso**; perda relevante menor que isso é **Impreciso**; jogadas dentro da melhor linha recebem **Boa**; um lance claramente superior às alternativas vira **Brilhante**; e **Genial** exige vantagem muito clara sobre a segunda melhor opção com sacrifício ou vitória forçada. A análise é uma heurística de busca (não usa tabelas de finais), então em posições muito complexas a nota pode variar com a profundidade.
 
 ### Online por link
 1. Escolha o tempo e clique em **Criar sala e convidar**.
@@ -190,16 +204,18 @@ damas-brasileiras/
 ├── css/styles.css      # estilo responsivo (tema escuro + dourado)
 ├── js/
 │   ├── engine.js       # regras oficiais (UMD: navegador, Worker e Node)
-│   ├── ai.js           # avaliação + busca alfa-beta com aprofundamento iterativo (UMD)
+│   ├── ai.js           # avaliação + busca alfa-beta, níveis da CPU e avaliação de todos os lances (UMD)
 │   ├── ai-worker.js    # Web Worker que executa a IA
+│   ├── analysis.js     # calculadora de lances: classificação pós-partida e modo Treinador (UMD)
 │   ├── audio.js        # efeitos sonoros via Web Audio API (sem arquivos externos)
-│   └── app.js          # interface: tabuleiro, relógios, CPU, online, modais, PGN
+│   └── app.js          # interface: tabuleiro, relógios, CPU, online, análise, modais, PGN
 ├── server.js           # servidor HTTP estático + API de contas + WebSocket (salas), sem dependências
 ├── data/               # criada em tempo de execução; guarda accounts.json (fora do Git)
 ├── tests/
-│   ├── engine.test.js  # regras, promoção, maioria, empates, PDN
-│   ├── ai.test.js      # IA devolve lances legais e respeita limites de tempo
-│   └── server.test.js  # salas, lances, empates, desistência, revanche, reconexão, tempo, contas
+│   ├── engine.test.js   # regras, promoção, maioria, empates, PDN
+│   ├── ai.test.js       # IA devolve lances legais e respeita limites de tempo
+│   ├── analysis.test.js # calculadora de lances, classificações, PDN e modo assíncrono
+│   └── server.test.js   # salas, lances, empates, desistência, revanche, reconexão, tempo, contas
 └── package.json
 ```
 

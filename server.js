@@ -207,7 +207,7 @@ const MIME = {
 };
 const STATIC_FILES = new Set([
   '/index.html', '/css/styles.css', '/js/engine.js', '/js/ai.js',
-  '/js/ai-worker.js', '/js/audio.js', '/js/app.js'
+  '/js/ai-worker.js', '/js/analysis.js', '/js/audio.js', '/js/app.js'
 ]);
 
 const server = http.createServer(function (req, res) {
