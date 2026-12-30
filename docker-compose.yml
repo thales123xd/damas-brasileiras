@@ -9,9 +9,6 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       ACCOUNTS_FILE: /data/accounts.json
-      # Opcional: login com Google (veja o README)
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       # Opcional: atrás de proxy reverso (Caddy/Nginx) em HTTPS
       # CLAIM_MS: "8000"
     volumes:

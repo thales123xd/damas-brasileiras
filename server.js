@@ -22,15 +22,6 @@ const DISCONNECT_CLAIM_MS = Math.max(0, Number(process.env.CLAIM_MS || 8000));
 const MIN_TIME_CONTROL = Math.max(1, Number(process.env.MIN_TIME_CONTROL || 60));
 const ROOM_TTL_MS = 10 * 60 * 1000;
 
-// Login com Google (Gmail). Tudo opcional: sem GOOGLE_CLIENT_ID o botão fica
-// desabilitado no launcher e o login por apelido + senha continua funcionando.
-// As URLs podem ser trocadas por ambiente para testes automatizados.
-const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
-const GOOGLE_CLIENT_SECRET = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
-const GOOGLE_AUTH_URL = String(process.env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth').trim();
-const GOOGLE_TOKEN_URL = String(process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token').trim();
-const GOOGLE_USERINFO_URL = String(process.env.GOOGLE_USERINFO_URL || 'https://www.googleapis.com/oauth2/v3/userinfo').trim();
-
 // ------------------------------------------------------------------ contas de jogadores
 // Contas ficam salvas em data/accounts.json (ou no caminho de ACCOUNTS_FILE).
 // Senhas nunca são gravadas em texto puro: scrypt com sal aleatório por conta.
@@ -209,151 +200,6 @@ function apiLogout(res, body) {
     saveAccounts();
   }
   apiJson(res, 200, { ok: true });
-}
-
-// ------------------------------------------------------------------ login com Google (Gmail)
-function normalizeEmail(value) {
-  return String(value == null ? '' : value).trim().toLowerCase();
-}
-
-function findUserByGoogle(sub, email) {
-  const keys = Object.keys(accounts.users);
-  if (sub) {
-    for (const key of keys) {
-      const u = accounts.users[key];
-      if (u && u.googleSub === sub) return { key: key, user: Club.ensureUser(u) };
-    }
-  }
-  if (email) {
-    for (const key of keys) {
-      const u = accounts.users[key];
-      if (u && normalizeEmail(u.email) === email) return { key: key, user: Club.ensureUser(u) };
-    }
-  }
-  return null;
-}
-
-// Gera um apelido válido a partir do e-mail (ex.: "maria.silva@gmail.com" -> "mariasilva").
-function nicknameFromEmail(email) {
-  let base = String(email == null ? '' : email).split('@')[0]
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^A-Za-z0-9_-]/g, '');
-  if (!base) base = 'jogador';
-  if (base.length < 3) base = (base + 'jogador').slice(0, 12);
-  return base.slice(0, 12);
-}
-
-function uniqueNickname(base) {
-  let candidate = base;
-  let n = 1;
-  while (hasOwn(accounts.users, nickKey(candidate))) {
-    n += 1;
-    const suffix = String(n);
-    candidate = base.slice(0, Math.max(3, 16 - suffix.length)) + suffix;
-  }
-  return candidate;
-}
-
-async function apiGoogleAuth(res, body) {
-  const code = typeof body.code === 'string' ? body.code.trim() : '';
-  const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier.trim() : '';
-  const redirectUri = typeof body.redirectUri === 'string' ? body.redirectUri.trim() : '';
-  if (!GOOGLE_CLIENT_ID) {
-    return apiError(res, 503, 'google-indisponivel', 'O login com Google não está configurado neste servidor.');
-  }
-  if (!code || code.length > 2048 || !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/oauth2callback$/.test(redirectUri)) {
-    return apiError(res, 400, 'oauth-invalido', 'Não foi possível validar a resposta do Google. Tente novamente.');
-  }
-  const form = new URLSearchParams({
-    code: code,
-    client_id: GOOGLE_CLIENT_ID,
-    redirect_uri: redirectUri,
-    grant_type: 'authorization_code'
-  });
-  if (GOOGLE_CLIENT_SECRET) form.set('client_secret', GOOGLE_CLIENT_SECRET);
-  if (codeVerifier) form.set('code_verifier', codeVerifier);
-  let tokenJson = null;
-  try {
-    const tr = await fetch(GOOGLE_TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
-      body: form.toString()
-    });
-    tokenJson = await tr.json().catch(function () { return null; });
-    if (!tr.ok || !tokenJson || typeof tokenJson.access_token !== 'string' || !tokenJson.access_token) {
-      return apiError(res, 401, 'google-recusado', 'O Google recusou o login. Tente novamente.');
-    }
-  } catch (e) {
-    return apiError(res, 502, 'google-indisponivel', 'Não foi possível falar com o Google agora. Tente novamente em instantes.');
-  }
-  let info = null;
-  try {
-    const ur = await fetch(GOOGLE_USERINFO_URL, {
-      headers: { 'Authorization': 'Bearer ' + tokenJson.access_token, 'Accept': 'application/json' }
-    });
-    info = await ur.json().catch(function () { return null; });
-    if (!ur.ok || !info || typeof info.email !== 'string' || !info.email) {
-      return apiError(res, 401, 'google-recusado', 'Não foi possível obter os dados da conta Google.');
-    }
-    if (info.email_verified === false || info.email_verified === 'false') {
-      return apiError(res, 401, 'google-recusado', 'Confirme o e-mail da sua conta Google antes de entrar.');
-    }
-  } catch (e) {
-    return apiError(res, 502, 'google-indisponivel', 'Não foi possível obter os dados da conta Google agora.');
-  }
-  const email = normalizeEmail(info.email);
-  const sub = typeof info.sub === 'string' ? info.sub.slice(0, 200) : '';
-  Club.ensureAccountsData(accounts);
-  let found = findUserByGoogle(sub, email);
-  let created = false;
-  if (!found) {
-    // nicknameFromEmail pode colidir; uniqueNickname resolve e devolve um apelido livre.
-    const nickname = uniqueNickname(nicknameFromEmail(email));
-    const finalKey = nickKey(nickname);
-    const salt = crypto.randomBytes(16).toString('hex');
-    accounts.users[finalKey] = Club.ensureUser({
-      nickname: nickname,
-      email: email,
-      googleSub: sub,
-      emailVerified: true,
-      fullName: typeof info.name === 'string' ? info.name.slice(0, 80) : '',
-      picture: typeof info.picture === 'string' ? info.picture.slice(0, 400) : '',
-      salt: salt,
-      hash: '',
-      createdAt: Date.now()
-    });
-    found = { key: finalKey, user: accounts.users[finalKey] };
-    created = true;
-  } else {
-    const user = found.user;
-    let changed = false;
-    if (sub && !user.googleSub) { user.googleSub = sub; changed = true; }
-    if (!user.email) { user.email = email; changed = true; }
-    if (typeof info.name === 'string' && info.name && !user.fullName) { user.fullName = info.name.slice(0, 80); changed = true; }
-    if (typeof info.picture === 'string' && info.picture && !user.picture) { user.picture = info.picture.slice(0, 400); changed = true; }
-    if (changed) saveAccounts();
-  }
-  const token = createSession(found.key);
-  apiJson(res, 200, {
-    ok: true,
-    token: token,
-    nickname: found.user.nickname,
-    rating: found.user.rating,
-    created: created,
-    message: created ? 'Conta criada com o Google e login realizado.' : 'Login com Google realizado.'
-  });
-}
-
-function apiAuthProviders(res) {
-  apiJson(res, 200, {
-    ok: true,
-    google: {
-      enabled: !!GOOGLE_CLIENT_ID,
-      clientId: GOOGLE_CLIENT_ID || null,
-      authUrl: GOOGLE_AUTH_URL
-    },
-    password: true
-  });
 }
 
 // ------------------------------------------------------------------ clube: presença, ranking, amigos, torneios
@@ -730,14 +576,8 @@ function handleApi(req, res, pathname) {
     const user = userByKey(acc.key);
     return apiJson(res, 200, {
       ok: true, nickname: acc.nickname, rating: user ? user.rating : Club.START_RATING,
-      email: user && user.email ? user.email : null,
-      googleLinked: !!(user && user.googleSub),
       profile: user ? { rating: user.rating, peakRating: user.peakRating, games: user.stats.games, wins: user.stats.wins } : null
     });
-  }
-  if (pathname === '/api/auth/providers') {
-    if (req.method !== 'GET') return apiError(res, 405, 'metodo-invalido', 'Método não permitido.');
-    return apiAuthProviders(res);
   }
   if (pathname === '/api/ranking' || pathname === '/api/seasons' || pathname === '/api/tournaments' || pathname === '/api/club/me') {
     if (req.method !== 'GET') return apiError(res, 405, 'metodo-invalido', 'Método não permitido.');
@@ -757,7 +597,7 @@ function handleApi(req, res, pathname) {
     return apiJson(res, 200, clubMePayload(acc.key));
   }
   const postRoutes = new Set([
-    '/api/register', '/api/login', '/api/logout', '/api/auth/google',
+    '/api/register', '/api/login', '/api/logout',
     '/api/friends/request', '/api/friends/respond', '/api/friends/remove',
     '/api/tournaments/create', '/api/tournaments/join', '/api/tournaments/leave'
   ]);
@@ -774,7 +614,6 @@ function handleApi(req, res, pathname) {
     if (pathname === '/api/register') return apiRegister(res, body);
     if (pathname === '/api/login') return apiLogin(res, body);
     if (pathname === '/api/logout') return apiLogout(res, body);
-    if (pathname === '/api/auth/google') return void apiGoogleAuth(res, body).catch(function () { apiError(res, 500, 'erro-interno', 'Erro interno no login com Google.'); });
     const acc = requireApiAccount(req, res, body);
     if (!acc) return;
     if (pathname === '/api/friends/request') return apiFriendRequest(res, acc, body);

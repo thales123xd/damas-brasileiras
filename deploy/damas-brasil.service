@@ -11,8 +11,6 @@ WorkingDirectory=/opt/damas-brasil
 Environment=NODE_ENV=production
 Environment=PORT=3000
 Environment=ACCOUNTS_FILE=/var/lib/damas-brasil/accounts.json
-# Opcional: Environment=GOOGLE_CLIENT_ID=...
-# Opcional: Environment=GOOGLE_CLIENT_SECRET=...
 ExecStart=/usr/bin/env node server.js
 Restart=always
 RestartSec=3

@@ -2,7 +2,7 @@
  * Damas Brasil Launcher — processo principal do Electron.
  * - Janela própria do launcher (login, novidades, botão Jogar, atualizações)
  * - Servidor local embutido (offline / aparelho único) ou servidor remoto configurado
- * - Login por apelido + senha e login com Google (OAuth 2.0 + PKCE + loopback)
+ * - Login por apelido + senha (apelido único, sem diferenciar maiúsculas/minúsculas)
  * - Atualização automática via electron-updater (feed configurável)
  * - Dados persistentes em %APPDATA%/Damas Brasil (sobrevivem a atualizações e reinstalações)
  */
@@ -11,9 +11,8 @@
 const { app, BrowserWindow, ipcMain, shell, Menu, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const http = require('http');
 const ROOT = path.join(__dirname, '..');
-const oauth = require('./oauth.js');
+const net = require('./net.js');
 
 const APP_ID = 'br.com.damasbrasil.launcher';
 const LAUNCHER_PRELOAD = path.join(__dirname, 'preload.js');
@@ -28,7 +27,6 @@ let localUrl = '';
 let config = null;
 let session = null;     // { nickname, token } persistido em session.json
 let account = null;     // dados confirmados por /api/me
-let providersCache = null;
 let newsItems = [];
 let lastUpdateState = { status: 'idle', message: 'Verifique se há uma nova versão disponível.' };
 let autoUpdaterRef = null;
@@ -75,9 +73,7 @@ function writeJsonAtomic(file, obj) {
 function loadConfig() {
   const defaults = {
     serverUrl: '',
-    updateFeedUrl: '',
-    googleClientId: '',
-    googleClientSecret: ''
+    updateFeedUrl: ''
   };
   const stored = readJson(configFile(), {});
   const merged = Object.assign({}, defaults, stored);
@@ -127,7 +123,7 @@ function clearSession() {
 // ------------------------------------------------------------------ servidor / API
 function apiBase() {
   if (config) {
-    const remote = oauth.normalizeServerUrl(config.serverUrl, '');
+    const remote = net.normalizeServerUrl(config.serverUrl, '');
     if (remote) return remote;
   }
   return localUrl;
@@ -160,27 +156,6 @@ function offlineResult() {
   return { ok: false, code: 'servidor-offline', message: 'Não foi possível conectar ao servidor. Verifique sua internet e tente novamente.' };
 }
 
-async function getProviders() {
-  try {
-    const r = await apiRequest('GET', '/api/auth/providers', null, null, 4000);
-    if (r.ok && r.data && r.data.ok) {
-      providersCache = {
-        password: true,
-        google: {
-          enabled: !!(r.data.google && r.data.google.enabled && r.data.google.clientId),
-          clientId: r.data.google && r.data.google.clientId ? r.data.google.clientId : '',
-          authUrl: r.data.google && r.data.google.authUrl ? r.data.google.authUrl : 'https://accounts.google.com/o/oauth2/v2/auth'
-        }
-      };
-      return providersCache;
-    }
-  } catch (e) { /* cai no fallback */ }
-  return {
-    password: true,
-    google: { enabled: false, clientId: '', authUrl: 'https://accounts.google.com/o/oauth2/v2/auth' }
-  };
-}
-
 async function refreshAccount() {
   if (!session || !session.token) { account = null; return; }
   try {
@@ -189,8 +164,6 @@ async function refreshAccount() {
       account = {
         nickname: r.data.nickname,
         rating: r.data.rating,
-        email: r.data.email || null,
-        googleLinked: !!r.data.googleLinked,
         profile: r.data.profile || null,
         online: true
       };
@@ -203,8 +176,6 @@ async function refreshAccount() {
     account = {
       nickname: session.nickname,
       rating: account ? account.rating : null,
-      email: account ? account.email : null,
-      googleLinked: account ? account.googleLinked : false,
       profile: null,
       online: false
     };
@@ -217,8 +188,6 @@ function setSessionFromAuth(data) {
   account = {
     nickname: data.nickname,
     rating: data.rating,
-    email: data.email || null,
-    googleLinked: !!data.googleLinked,
     profile: null,
     online: true
   };
@@ -264,97 +233,6 @@ async function logout() {
   clearSession();
   if (gameWindow) { try { gameWindow.close(); } catch (e) {} }
   return { ok: true };
-}
-
-// ------------------------------------------------------------------ login com Google (loopback + PKCE)
-function runGoogleOAuthFlow(provider) {
-  return new Promise(function (resolve, reject) {
-    const pkce = oauth.createPkce();
-    const state = oauth.createState();
-    let settled = false;
-    let timer = null;
-    let cbServer = null;
-    let redirectUri = '';
-    function finish(err, result) {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (cbServer) { try { cbServer.close(); } catch (e) { /* ignora */ } }
-      if (err) reject(err); else resolve(result);
-    }
-    cbServer = http.createServer(function (req, res) {
-      let url;
-      try { url = new URL(req.url, 'http://127.0.0.1'); } catch (e) { res.writeHead(400); res.end(); return; }
-      if (url.pathname !== '/oauth2callback') { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Não encontrado'); return; }
-      const error = url.searchParams.get('error');
-      const code = url.searchParams.get('code');
-      const gotState = url.searchParams.get('state');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Damas Brasil</title>' +
-        '<style>body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#0b1226;color:#f4e8cf;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center}main{max-width:440px;padding:32px;border:1px solid #e0b45a55;border-radius:18px;background:#141f3d}h1{font-size:22px;margin:0 0 10px}p{color:#b9c4de;line-height:1.5}</style></head><body><main><h1>' +
-        (error ? 'Login não concluído' : 'Login concluído!') + '</h1><p>' +
-        (error ? 'Você pode fechar esta aba e tentar novamente pelo launcher.' : 'Volte para a janela do Damas Brasil Launcher. Pode fechar esta aba.') +
-        '</p></main></body></html>');
-      if (error) return finish(new Error('google:' + error));
-      if (!code) return finish(new Error('oauth-sem-codigo'));
-      if (!gotState || gotState !== state) return finish(new Error('oauth-state-invalido'));
-      finish(null, { code: code, redirectUri: redirectUri, codeVerifier: pkce.verifier });
-    });
-    cbServer.once('error', function () { finish(new Error('oauth-porta')); });
-    cbServer.listen(0, '127.0.0.1', function () {
-      try {
-        const port = cbServer.address().port;
-        redirectUri = 'http://127.0.0.1:' + port + '/oauth2callback';
-        const authUrl = oauth.buildGoogleAuthUrl({
-          authUrl: provider.authUrl,
-          clientId: provider.clientId,
-          redirectUri: redirectUri,
-          state: state,
-          codeChallenge: pkce.challenge
-        });
-        if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(String(provider.authUrl || ''))) {
-          // Provedor OAuth local (usado em testes automatizados): segue o redirecionamento sem abrir o navegador.
-          fetch(authUrl).catch(function () { finish(new Error('oauth-navegador')); });
-        } else {
-          shell.openExternal(authUrl).catch(function () { finish(new Error('oauth-navegador')); });
-        }
-      } catch (e) { finish(e); }
-    });
-    timer = setTimeout(function () { finish(new Error('oauth-tempo-esgotado')); }, 5 * 60 * 1000);
-  });
-}
-
-async function googleLogin() {
-  const providers = await getProviders();
-  if (!providers.google.enabled || !providers.google.clientId) {
-    return {
-      ok: false,
-      code: 'google-indisponivel',
-      message: 'O login com Google ainda não foi ativado neste servidor. Entre com apelido e senha ou configure GOOGLE_CLIENT_ID.'
-    };
-  }
-  let flow;
-  try {
-    flow = await runGoogleOAuthFlow(providers.google);
-  } catch (e) {
-    const code = e && e.message ? e.message : '';
-    if (code === 'oauth-tempo-esgotado') return { ok: false, code: 'oauth-tempo', message: 'O tempo para entrar com o Google acabou. Tente novamente.' };
-    if (code === 'oauth-navegador') return { ok: false, code: 'oauth-navegador', message: 'Não foi possível abrir o navegador para o login com Google.' };
-    return { ok: false, code: code || 'oauth-erro', message: 'Não foi possível concluir o login com Google. Tente novamente.' };
-  }
-  try {
-    const r = await apiRequest('POST', '/api/auth/google', {
-      code: flow.code,
-      codeVerifier: flow.codeVerifier,
-      redirectUri: flow.redirectUri
-    }, null, 15000);
-    if (r.ok && r.data && r.data.ok) {
-      setSessionFromAuth(r.data);
-      await refreshAccount();
-      return { ok: true, account: account, created: !!r.data.created, message: r.data.message || 'Login com Google realizado.' };
-    }
-    return { ok: false, code: (r.data && r.data.code) || 'google-recusado', message: (r.data && r.data.message) || 'O Google recusou o login.' };
-  } catch (e) { return offlineResult(); }
 }
 
 // ------------------------------------------------------------------ janelas
@@ -445,7 +323,6 @@ async function buildState() {
     const r = await apiRequest('GET', '/health', null, null, 2500);
     online = !!(r.ok && r.data && r.data.ok);
   } catch (e) { online = false; }
-  const providers = online ? await getProviders() : { password: true, google: { enabled: false, clientId: '', authUrl: '' } };
   if (online && session && !account) await refreshAccount();
   return {
     version: app.getVersion(),
@@ -453,11 +330,10 @@ async function buildState() {
     platform: process.platform,
     apiBase: apiBase(),
     localUrl: localUrl,
-    remoteServer: !!(config && oauth.normalizeServerUrl(config.serverUrl, '')),
+    remoteServer: !!(config && net.normalizeServerUrl(config.serverUrl, '')),
     online: online,
     account: account,
     session: session ? { nickname: session.nickname } : null,
-    providers: providers,
     news: newsItems,
     update: lastUpdateState,
     paths: { userData: userDataDir(), accountsFile: accountsFile(), configFile: configFile() },
@@ -477,7 +353,7 @@ function setupAutoUpdater() {
   up.allowPrerelease = false;
   const customFeed = config && (config.updateFeedUrl || process.env.DAMAS_UPDATE_URL);
   if (customFeed) {
-    const feed = oauth.normalizeServerUrl(customFeed, '');
+    const feed = net.normalizeServerUrl(customFeed, '');
     if (feed) { try { up.setFeedURL({ provider: 'generic', url: feed + '/' }); } catch (e) { /* ignora */ } }
   }
   function setState(next) { lastUpdateState = next; sendToLauncher('launcher:update', next); }
@@ -568,12 +444,6 @@ function registerIpc() {
     return res;
   });
 
-  ipcMain.handle('launcher:google-login', async function () {
-    const res = await googleLogin();
-    if (res.ok) res.state = await buildState();
-    return res;
-  });
-
   ipcMain.handle('launcher:logout', async function () {
     const res = await logout();
     res.state = await buildState();
@@ -632,13 +502,8 @@ app.on('second-instance', function () {
 app.whenReady().then(async function () {
   config = loadConfig();
 
-  // Variáveis de ambiente para o servidor embutido (login Google e arquivo de contas persistente).
+  // Arquivo de contas persistente do servidor embutido (fica em %APPDATA%, fora da instalação).
   if (!process.env.ACCOUNTS_FILE) process.env.ACCOUNTS_FILE = accountsFile();
-  if (config.googleClientId && !process.env.GOOGLE_CLIENT_ID) process.env.GOOGLE_CLIENT_ID = String(config.googleClientId).trim();
-  if (config.googleClientSecret && !process.env.GOOGLE_CLIENT_SECRET) process.env.GOOGLE_CLIENT_SECRET = String(config.googleClientSecret).trim();
-  if (config.googleAuthUrl && !process.env.GOOGLE_AUTH_URL) process.env.GOOGLE_AUTH_URL = String(config.googleAuthUrl).trim();
-  if (config.googleTokenUrl && !process.env.GOOGLE_TOKEN_URL) process.env.GOOGLE_TOKEN_URL = String(config.googleTokenUrl).trim();
-  if (config.googleUserinfoUrl && !process.env.GOOGLE_USERINFO_URL) process.env.GOOGLE_USERINFO_URL = String(config.googleUserinfoUrl).trim();
 
   try { newsItems = JSON.parse(fs.readFileSync(path.join(__dirname, 'news.json'), 'utf8')); }
   catch (e) { newsItems = []; }

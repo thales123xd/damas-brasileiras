@@ -14,7 +14,6 @@ contextBridge.exposeInMainWorld('damasLauncher', {
   refresh: function () { return ipcRenderer.invoke('launcher:refresh'); },
   login: function (nickname, password) { return ipcRenderer.invoke('launcher:login', { nickname: nickname, password: password }); },
   register: function (nickname, password) { return ipcRenderer.invoke('launcher:register', { nickname: nickname, password: password }); },
-  googleLogin: function () { return ipcRenderer.invoke('launcher:google-login'); },
   logout: function () { return ipcRenderer.invoke('launcher:logout'); },
   play: function () { return ipcRenderer.invoke('launcher:play'); },
   checkUpdates: function () { return ipcRenderer.invoke('launcher:check-updates'); },

@@ -3,13 +3,13 @@
     "tag": "Launcher",
     "date": "30/12/2026",
     "title": "Bem-vindo ao Damas Brasil Launcher",
-    "text": "Agora o jogo tem janela própria, login integrado, novidades e atualização automática. Seus dados ficam salvos na nuvem da sua conta e sobrevivem a qualquer atualização."
+    "text": "Agora o jogo tem janela própria, login integrado, novidades e atualização automática. Seus dados ficam salvos no seu computador e sobrevivem a qualquer atualização."
   },
   {
     "tag": "Contas",
     "date": "30/12/2026",
-    "title": "Novo login: apelido único ou Google",
-    "text": "Crie sua conta com apelido e senha ou entre com o Google. Cada apelido é exclusivo: se alguém já usa o nome, o cadastro não deixa repetir — nem mudando maiúsculas e minúsculas."
+    "title": "Novo login: apelido único e senha",
+    "text": "Crie sua conta com apelido e senha. Cada apelido é exclusivo: se alguém já usa o nome, o cadastro não deixa repetir — nem mudando maiúsculas e minúsculas."
   },
   {
     "tag": "Clube",

@@ -1,7 +1,7 @@
 {
   "name": "damas-brasil",
   "productName": "Damas Brasil",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Damas Brasil — launcher instalável com login, novidades, atualização automática e o jogo de damas brasileiras online (regras oficiais de 64 casas, clube, torneios e CPU em três níveis).",
   "private": true,
   "main": "launcher/main.js",

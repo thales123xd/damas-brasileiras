@@ -19,7 +19,6 @@
     authTitle: $('authTitle'), authSubtitle: $('authSubtitle'),
     authForm: $('authForm'), authNick: $('authNick'), authPass: $('authPass'),
     authMsg: $('authMsg'), authSubmit: $('authSubmit'), passToggle: $('passToggle'),
-    btnGoogle: $('btnGoogle'), googleHint: $('googleHint'),
     accAvatar: $('accAvatar'), accNick: $('accNick'), accMeta: $('accMeta'), accStatus: $('accStatus'),
     accDetail: $('accDetail'), btnLogout: $('btnLogout'), btnPlay: $('btnPlay'), playSub: $('playSub'),
     updateTitle: $('updateTitle'), updateVersion: $('updateVersion'), updateMsg: $('updateMsg'),
@@ -81,7 +80,6 @@
       : 'Sem conexão com o servidor';
 
     renderNews(state.news || []);
-    renderProviders(state.providers || { google: { enabled: false } });
     renderAccount(state.account);
     renderUpdate(state.update || { status: 'idle', message: 'Verifique se há uma nova versão disponível.' });
   }
@@ -118,18 +116,6 @@
     });
   }
 
-  function renderProviders(providers) {
-    const google = providers && providers.google ? providers.google : { enabled: false };
-    if (google.enabled) {
-      els.btnGoogle.disabled = false;
-      els.googleHint.textContent = 'Você será levado ao navegador para escolher sua conta Google e volta automaticamente.';
-    } else {
-      els.btnGoogle.disabled = true;
-      els.googleHint.textContent = 'Login com Google não configurado neste servidor. Use apelido e senha.';
-    }
-    updateAuthControls();
-  }
-
   function renderAccount(account) {
     const logged = !!(account && account.nickname);
     els.authCard.hidden = logged;
@@ -140,7 +126,7 @@
     els.accNick.textContent = nick;
     const online = account.online !== false && state && state.online;
     els.accStatus.textContent = online ? 'Online' : 'Offline';
-    els.accMeta.textContent = (account.rating != null ? 'ELO ' + account.rating : 'Conta conectada') + (account.googleLinked ? ' · Google vinculado' : '');
+    els.accMeta.textContent = account.rating != null ? 'ELO ' + account.rating : 'Conta conectada';
     els.playSub.textContent = online ? 'Entrar no Damas Brasil' : 'Tentar abrir o jogo';
     els.accDetail.textContent = '';
     const chips = [];
@@ -149,7 +135,6 @@
       chips.push({ text: account.profile.wins + ' vitória' + (account.profile.wins === 1 ? '' : 's') });
       if (account.profile.peakRating != null) chips.push({ text: 'Pico ' + account.profile.peakRating });
     }
-    if (account.googleLinked) chips.push({ text: 'Login com Google ativo', good: true });
     if (!online) chips.push({ text: 'Sem conexão agora' });
     chips.forEach(function (c) {
       const span = document.createElement('span');
@@ -195,11 +180,6 @@
   function updateAuthControls() {
     if (!els.authSubmit) return;
     els.authSubmit.disabled = busy;
-    if (!state || !state.providers || !state.providers.google || !state.providers.google.enabled) {
-      els.btnGoogle.disabled = true;
-    } else {
-      els.btnGoogle.disabled = busy;
-    }
   }
 
   async function refreshState() {
@@ -279,26 +259,6 @@
     setBusy(false);
   }
 
-  async function doGoogleLogin() {
-    if (busy || els.btnGoogle.disabled) return;
-    setAuthMessage('');
-    setBusy(true, 'Abrindo o login do Google no navegador…');
-    try {
-      const res = await api.googleLogin();
-      if (res && res.ok) {
-        if (res.state) applyState(res.state);
-        else await refreshState();
-        showToast((res.created ? 'Conta criada com o Google! ' : 'Login com Google realizado. ') + (res.account ? 'Bem-vindo(a), ' + res.account.nickname + '!' : ''), 'success');
-      } else {
-        setAuthMessage((res && res.message) || 'Não foi possível entrar com o Google. Tente novamente.');
-        if (res && res.state) applyState(res.state);
-      }
-    } catch (e) {
-      setAuthMessage('Não foi possível concluir o login com Google.');
-    }
-    setBusy(false);
-  }
-
   async function doLogout() {
     if (busy) return;
     setBusy(true, 'Saindo…');
@@ -350,7 +310,6 @@
   });
 
   els.authForm.addEventListener('submit', submitAuth);
-  els.btnGoogle.addEventListener('click', doGoogleLogin);
   els.btnLogout.addEventListener('click', doLogout);
   els.btnPlay.addEventListener('click', doPlay);
   els.btnCheckUpdates.addEventListener('click', checkUpdates);
