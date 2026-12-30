@@ -20,7 +20,13 @@
   {
     "tag": "Jogo",
     "date": "30/12/2026",
-    "title": "Regras oficiais e CPU em três níveis",
-    "text": "Captura obrigatória, Lei da Maioria e dama voadora como nas regras brasileiras de 64 casas. Jogue contra o computador no fácil, médio ou difícil, ou desafie outras pessoas por link."
+    "title": "Regras oficiais e CPU em cinco níveis",
+    "text": "Captura obrigatória, Lei da Maioria e dama voadora como nas regras brasileiras de 64 casas. Jogue contra o computador no fácil, médio, difícil, mestre ou treinador, ou desafie outras pessoas por link."
+  },
+  {
+    "tag": "Novidade",
+    "date": "30/12/2026",
+    "title": "Academia Tática, perfil público e aparência do tabuleiro",
+    "text": "Treine com três desafios novos por dia, Rush Tático de 3 minutos e ranking de treino. Veja o perfil público dos jogadores com honras e conquistas e escolha o tema do tabuleiro (Clássico, Madeira, Oceano ou Contraste) e as coordenadas."
   }
 ]

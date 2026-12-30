@@ -8,6 +8,7 @@
   const AI = window.DamasAI;
   const Analysis = window.DamasAnalysis;
   const Sound = window.DamasSound;
+  const Tactics = window.DamasTactics;
 
   // ------------------------------------------------------------------ utilidades
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
@@ -24,6 +25,25 @@
   function clamp(n, a, b) { return Math.max(a, Math.min(b, n)); }
   function nowPerf() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
   function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+
+  // ------------------------------------------------------------------ app de desktop
+  // No Damas Brasil Launcher a interface sempre vem empacotada no app (servidor local),
+  // mas os dados online (contas, clube, WebSocket) podem apontar para um servidor remoto.
+  const APP_BRIDGE = (typeof window !== 'undefined' && window.damasApp) ? window.damasApp : null;
+  const APP_API_BASE = APP_BRIDGE && typeof APP_BRIDGE.apiBase === 'string'
+    ? APP_BRIDGE.apiBase.replace(/\/+$/, '')
+    : '';
+  function apiPath(path) {
+    if (!APP_API_BASE || typeof path !== 'string' || path.charAt(0) !== '/') return path;
+    return APP_API_BASE + path;
+  }
+  function appServerUrl() {
+    if (APP_API_BASE) {
+      try { return new URL(APP_API_BASE); } catch (e) { return null; }
+    }
+    if (location.protocol === 'file:') return null;
+    return new URL(location.origin + location.pathname);
+  }
 
   const CROWN_SVG = '<svg class="crown" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.4-9-4.4 3.7L12 5l-3.2 7.7L4.4 9z" fill="#f0b94f" stroke="#7a4e0d" stroke-width="1.1" stroke-linejoin="round"/><rect x="3.2" y="18.6" width="17.6" height="2.4" rx="1.1" fill="#f6d88a" stroke="#7a4e0d" stroke-width="1"/></svg>';
   const LEVEL_NAMES = { easy: 'Fácil', medium: 'Médio', hard: 'Difícil', master: 'Mestre', coach: 'Treinador' };
@@ -46,15 +66,29 @@
     remove: function (key) { try { sessionStorage.removeItem(key); } catch (e) {} }
   };
 
+  const BOARD_THEMES = ['classico', 'madeira', 'oceano', 'contraste'];
+  const BOARD_THEME_LABELS = { classico: 'Clássico', madeira: 'Madeira', oceano: 'Oceano', contraste: 'Contraste' };
   const settings = {
     time: Number(store.get('damas.time', 600)),
     level: store.get('damas.level', 'medium'),
     color: Number(store.get('damas.color', 1)),
-    sound: store.get('damas.sound', '1') !== '0'
+    sound: store.get('damas.sound', '1') !== '0',
+    boardTheme: store.get('damas.boardTheme', 'classico'),
+    showCoords: store.get('damas.coords', '1') !== '0'
   };
   if ([300, 600, 900, 1800, 0].indexOf(settings.time) < 0) settings.time = 600;
   if (!LEVEL_NAMES[settings.level]) settings.level = 'medium';
   if (settings.color !== 1 && settings.color !== -1) settings.color = 1;
+  if (BOARD_THEMES.indexOf(settings.boardTheme) < 0) settings.boardTheme = 'classico';
+
+  function loadTacticsStats() {
+    try {
+      return Tactics.normalizeStats(JSON.parse(store.get('damas.tactics', 'null')));
+    } catch (e) { return Tactics.emptyStats(); }
+  }
+  function saveTacticsStats(stats) {
+    store.set('damas.tactics', JSON.stringify(stats));
+  }
 
   function loadStoredAccount() {
     try {
@@ -116,6 +150,16 @@
       loading: false, needsRefresh: false, error: null, challenges: [], sentChallenge: null
     },
     queue: { queued: false, joining: false, timeControl: 0, since: 0, position: 0, players: 0 },
+    tactics: {
+      tab: 'daily', dateKey: Tactics.localDateKey(new Date()), daily: null,
+      localStats: loadTacticsStats(),
+      rush: {
+        active: false, finished: false, score: 0, solved: 0, lives: Tactics.RUSH_LIVES, streak: 0,
+        deadline: 0, current: null, queue: [], queueIdx: 0, state: null, lastGain: 0, lastResult: null
+      },
+      ranking: null, rankingLoading: false, rankingNeedsRefresh: false, rankingError: null
+    },
+    profileView: { nick: null, loading: false, data: null, error: null },
     moveRatings: [],
     coach: { seq: 0, pending: false, last: null },
     gameId: 0,
@@ -313,6 +357,63 @@
     syncSegmented($('#timePills'), 'time', settings.time);
     syncSegmented($('#levelPills'), 'level', settings.level);
     syncSegmented($('#colorPills'), 'color', settings.color);
+    updateAppearanceUI();
+  }
+
+  // ------------------------------------------------------------------ aparência do tabuleiro
+  function applyAppearance() {
+    document.body.setAttribute('data-board', settings.boardTheme);
+    document.body.classList.toggle('hide-coords', !settings.showCoords);
+    updateAppearanceUI();
+  }
+
+  function updateAppearanceUI() {
+    syncSegmented($('#themePills'), 'theme', settings.boardTheme);
+    $$('[data-coords-toggle]').forEach(function (cb) { cb.checked = !!settings.showCoords; });
+    $$('[data-action="appearance-theme"]').forEach(function (btn) {
+      const active = btn.getAttribute('data-theme') === settings.boardTheme;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setBoardTheme(theme) {
+    if (BOARD_THEMES.indexOf(theme) < 0) return;
+    settings.boardTheme = theme;
+    store.set('damas.boardTheme', theme);
+    applyAppearance();
+  }
+
+  function setShowCoords(show) {
+    settings.showCoords = !!show;
+    store.set('damas.coords', settings.showCoords ? '1' : '0');
+    applyAppearance();
+  }
+
+  function appearanceThemeButtonsHtml() {
+    return BOARD_THEMES.map(function (theme) {
+      const active = settings.boardTheme === theme;
+      return '<button type="button" role="radio" data-action="appearance-theme" data-theme="' + theme + '" aria-checked="' + (active ? 'true' : 'false') + '" aria-pressed="' + (active ? 'true' : 'false') + '" class="' + (active ? 'active' : '') + '">' +
+        '<span class="theme-swatch theme-swatch-' + theme + '" aria-hidden="true"></span>' + escapeHTML(BOARD_THEME_LABELS[theme]) + '</button>';
+    }).join('');
+  }
+
+  function appearanceModalHtml() {
+    return '<div class="modal-head"><div><span class="eyebrow">Aparência do tabuleiro</span><h2>Deixe o tabuleiro do seu jeito</h2></div>' +
+        '<button class="icon-close" type="button" data-modal-close aria-label="Fechar aparência">×</button></div>' +
+      '<p class="modal-lead">Escolha um tema e defina se as letras e números das casas aparecem. As mudanças valem na hora e ficam salvas neste aparelho.</p>' +
+      '<div class="appearance-modal-block"><span class="config-label">Tema</span>' +
+        '<div class="theme-pills" role="radiogroup" aria-label="Tema do tabuleiro">' + appearanceThemeButtonsHtml() + '</div></div>' +
+      '<div class="appearance-modal-block"><span class="config-label">Coordenadas</span>' +
+        '<label class="coords-toggle"><input type="checkbox" data-coords-toggle' + (settings.showCoords ? ' checked' : '') + '>' +
+        '<span class="toggle-track" aria-hidden="true"><span></span></span><span>Mostrar letras e números nas casas</span></label></div>' +
+      '<div class="modal-actions"><button class="btn primary" type="button" data-modal-close data-autofocus>Pronto</button></div>';
+  }
+
+  function openAppearanceModal() {
+    Sound.init();
+    openModal(appearanceModalHtml(), { label: 'Aparência do tabuleiro', cardClass: 'narrow' });
   }
 
   function updateSoundUI() {
@@ -341,6 +442,11 @@
     on('#navRules', 'click', showRulesModal);
     on('#heroRules', 'click', showRulesModal);
     on('#rulesMore', 'click', showRulesModal);
+    on('#navTactics', 'click', function () {
+      if (app.screen === 'game') requestExitGame();
+      else openTactics();
+    });
+    on('#btnOpenTactics', 'click', function () { openTactics(); });
     const homeScreen = $('#homeScreen');
     if (homeScreen) homeScreen.addEventListener('click', function (e) {
       const clubLink = e.target.closest('[data-open-club]');
@@ -382,6 +488,25 @@
       });
     }
 
+    const tacticsChip = $('#tacticsStatsChip');
+    if (tacticsChip) tacticsChip.addEventListener('click', function (e) {
+      const actEl = e.target.closest('[data-action]');
+      if (actEl) handleAction(actEl.getAttribute('data-action'), actEl);
+    });
+    const tacticsTabs = $('#tacticsTabs');
+    if (tacticsTabs) tacticsTabs.addEventListener('click', function (e) {
+      const tabBtn = e.target.closest('[data-tactics-tab]');
+      if (!tabBtn) return;
+      setTacticsTab(tabBtn.getAttribute('data-tactics-tab'));
+    });
+    const tacticsContent = $('#tacticsContent');
+    if (tacticsContent) tacticsContent.addEventListener('click', function (e) {
+      const actEl = e.target.closest('[data-action]');
+      if (actEl) { handleAction(actEl.getAttribute('data-action'), actEl); return; }
+      const sq = e.target.closest('.puzzle-board .sq[data-idx]');
+      if (sq) onTacticsSquareClick(Number(sq.getAttribute('data-idx')));
+    });
+
     on('#heroPlayLocal', 'click', function () {
       Sound.init();
       const grid = $('.modes-section');
@@ -422,6 +547,18 @@
       store.set('damas.color', settings.color);
       updateHomeSettingsUI();
       Sound.init(); Sound.play('select');
+    });
+    const themePills = $('#themePills');
+    if (themePills) themePills.addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-theme]');
+      if (!btn) return;
+      Sound.init(); Sound.play('select');
+      setBoardTheme(btn.getAttribute('data-theme'));
+    });
+    const coordsToggle = $('#coordsToggle');
+    if (coordsToggle) coordsToggle.addEventListener('change', function () {
+      Sound.init(); Sound.play('select');
+      setShowCoords(!!coordsToggle.checked);
     });
 
     on('#btnLocal', 'click', function () { Sound.init(); startLocalGame(); });
@@ -1295,14 +1432,17 @@
 
   // ------------------------------------------------------------------ iniciar/encerrar partidas
   function showScreen(name) {
+    if (name !== 'tactics' && app.tactics && app.tactics.rush && app.tactics.rush.active) abortRush();
     app.screen = name;
-    const home = $('#homeScreen'), game = $('#gameScreen'), club = $('#clubScreen');
+    const home = $('#homeScreen'), game = $('#gameScreen'), club = $('#clubScreen'), tactics = $('#tacticsScreen');
     if (home) home.hidden = name !== 'home';
     if (game) game.hidden = name !== 'game';
     if (club) club.hidden = name !== 'club';
-    const navHome = $('#navHome'), navClub = $('#navClub'), navRules = $('#navRules');
+    if (tactics) tactics.hidden = name !== 'tactics';
+    const navHome = $('#navHome'), navClub = $('#navClub'), navRules = $('#navRules'), navTactics = $('#navTactics');
     if (navHome) navHome.classList.toggle('active', name === 'home');
     if (navClub) navClub.classList.toggle('active', name === 'club');
+    if (navTactics) navTactics.classList.toggle('active', name === 'tactics');
     if (navRules) navRules.classList.remove('active');
   }
 
@@ -1823,7 +1963,7 @@
     const opts = body === undefined
       ? { method: 'GET', headers: { Authorization: 'Bearer ' + (app.account.token || '') } }
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-    return fetch(path, opts).then(function (r) {
+    return fetch(apiPath(path), opts).then(function (r) {
       return r.json().catch(function () { return { ok: false, message: 'Resposta inválida do servidor.' }; });
     });
   }
@@ -1852,6 +1992,8 @@
       if (app.account.token !== token) return;
       if (!data || !data.ok) { clearAccountLocal(); onAccountChanged(); return; }
       if (data.nickname !== app.account.nickname) { app.account.nickname = data.nickname; saveAccount(); renderAccountUI(); }
+      // Carrega o clube uma vez ao abrir a página para sincronizar estatísticas e progresso da Tática.
+      if (!app.club.data && !app.club.loading) refreshClubData(true);
     }).catch(function () { /* servidor fora do ar: mantém a conta local */ });
   }
 
@@ -1871,7 +2013,7 @@
     const token = app.account.token;
     clearAccountLocal();
     if (token && accountServerAvailable() && !app.online.serverOffline) {
-      fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: token }) }).catch(function () {});
+      fetch(apiPath('/api/logout'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: token }) }).catch(function () {});
     }
     toast('Você saiu da conta.', 'info', 2600);
     onAccountChanged();
@@ -1883,14 +2025,21 @@
     }
     if (app.account.token) {
       ensureClubSocket();
+      refreshClubData(true);
     } else {
       app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
+      app.tactics.ranking = null; app.tactics.rankingNeedsRefresh = true;
       if (app.queue.queued || app.queue.joining) {
         if (app.queue.queued) wsSend({ type: 'queue-leave' });
         resetQueueState();
       }
       if (app.screen === 'club') { renderClub(); refreshClubData(); }
     }
+    if (app.screen === 'tactics') {
+      renderTactics();
+      if (app.tactics.tab === 'ranking') loadTacticsRanking(true);
+    }
+    if (app.modal && app.modal.kind === 'profile' && app.profileView.nick) loadProfile(app.profileView.nick);
   }
 
   function accountModalHtml(opts) {
@@ -1988,8 +2137,9 @@
 
   // ------------------------------------------------------------------ online: conexão e sessão
   function onlineUrl() {
-    if (location.protocol === 'file:') return null;
-    return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+    const server = appServerUrl();
+    if (!server) return null;
+    return (server.protocol === 'https:' ? 'wss://' : 'ws://') + server.host + '/ws';
   }
   function opponentKeyOf(key) { return key === 'w' ? 'b' : 'w'; }
   function saveOnlineSession() {
@@ -2038,7 +2188,7 @@
       updateQueueUI();
     };
     const timer = setTimeout(fail, 3500);
-    fetch('/health', { cache: 'no-store' }).then(function (r) {
+    fetch(apiPath('/health'), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('http');
       return r.json();
     }).then(function (data) {
@@ -2223,8 +2373,9 @@
   }
 
   function inviteLinkFor(code) {
-    const base = location.origin + location.pathname;
-    return (base.indexOf('null') === 0 ? 'https://SEU-SERVIDOR/' : base) + '?sala=' + encodeURIComponent(code);
+    const server = appServerUrl();
+    const base = server ? server.origin + server.pathname.replace(/[^/]*$/, '') : '';
+    return (base || 'https://SEU-SERVIDOR/') + '?sala=' + encodeURIComponent(code);
   }
 
   function waitingModalHtml() {
@@ -2624,6 +2775,11 @@
   const RESULT_LABELS = { win: 'Vitória', loss: 'Derrota', draw: 'Empate' };
   const CLUB_TABS = ['ranking', 'seasons', 'friends', 'tournaments', 'profile'];
 
+  function profileLinkHtml(nickname, extraClass) {
+    if (!nickname) return '';
+    return '<button type="button" class="profile-link' + (extraClass ? ' ' + extraClass : '') + '" data-action="open-profile" data-nickname="' + escapeHTML(nickname) + '" title="Ver perfil de ' + escapeHTML(nickname) + '">' + escapeHTML(nickname) + '</button>';
+  }
+
   function formatDateOnly(ts) {
     try { return new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' }); }
     catch (e) { return '—'; }
@@ -2698,7 +2854,11 @@
     if (!silent && app.screen === 'club') renderClub();
     Promise.all(reqs).then(function (res) {
       app.club.loading = false;
-      if ((app.account.token || null) !== token) { app.club.needsRefresh = false; return; }
+      if ((app.account.token || null) !== token) {
+        app.club.needsRefresh = false;
+        if (app.account.token) refreshClubData(true);
+        return;
+      }
       const rank = res[0], seasons = res[1], tours = res[2], me = res[3];
       if (rank && rank.ok) app.club.ranking = rank.ranking;
       if (seasons && seasons.ok) app.club.seasons = { current: seasons.current, past: seasons.past };
@@ -2714,6 +2874,7 @@
           app.club.challenges = merged;
           if (app.club.sentChallenge && app.club.sentChallenge.expiresAt <= Date.now()) app.club.sentChallenge = null;
           app.club.error = null;
+          mergeServerDailyProgress();
         } else if (me && me.code === 'nao-autenticado') {
           clearAccountLocal();
           app.club.data = null; app.club.challenges = []; app.club.sentChallenge = null;
@@ -2727,6 +2888,7 @@
         app.club.error = null;
       }
       renderClub();
+      if (app.screen === 'tactics') renderTactics();
       if (app.club.needsRefresh) {
         app.club.needsRefresh = false;
         refreshClubData(true);
@@ -2776,7 +2938,7 @@
       const me = myNick && r.nickname === myNick;
       html += '<tr class="' + (me ? 'me' : '') + '">' +
         '<td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td>' +
-        '<td><span class="player-cell"><span class="online-dot' + (r.online ? ' on' : '') + '" title="' + (r.online ? 'Online' : 'Offline') + '"></span><strong>' + escapeHTML(r.nickname) + '</strong>' +
+        '<td><span class="player-cell"><span class="online-dot' + (r.online ? ' on' : '') + '" title="' + (r.online ? 'Online' : 'Offline') + '"></span>' + profileLinkHtml(r.nickname) +
         (r.title ? '<span class="club-title-tag">' + escapeHTML(r.title) + '</span>' : '') + '</span></td>' +
         '<td><strong>' + r.rating + '</strong></td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + r.losses + '</td><td>' + r.draws + '</td>' +
         '<td>' + r.winRate + '%</td><td>' + (r.currentStreak > 0 ? r.currentStreak + ' vit.' : '—') + '</td><td>' + (r.tournamentsWon || 0) + '</td></tr>';
@@ -2798,7 +2960,7 @@
     } else {
       html += '<div class="table-wrap"><table class="club-table"><thead><tr><th>#</th><th>Jogador</th><th>Pontos</th><th>J</th><th>V</th><th>D</th><th>E</th><th>% vit.</th><th>ELO</th></tr></thead><tbody>' +
         cur.standings.map(function (r) {
-          return '<tr><td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td><td><strong>' + escapeHTML(r.nickname) + '</strong></td>' +
+          return '<tr><td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td><td>' + profileLinkHtml(r.nickname) + '</td>' +
             '<td><strong>' + r.points + '</strong></td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + r.losses + '</td><td>' + r.draws + '</td><td>' + r.winRate + '%</td><td>' + r.rating + '</td></tr>';
         }).join('') + '</tbody></table></div>';
     }
@@ -2807,8 +2969,8 @@
     else html += '<div class="past-seasons">' + s.past.map(function (p) {
       const top = (p.top || []).slice(0, 3);
       return '<div class="past-season"><div class="past-season-head"><div><strong>' + escapeHTML(p.name) + '</strong><small>' + escapeHTML(formatDateOnly(p.startedAt)) + ' a ' + escapeHTML(formatDateOnly(p.endsAt)) + '</small></div>' +
-        (p.champion ? '<span class="season-champion"><span aria-hidden="true">♛</span> ' + escapeHTML(p.champion.nickname) + ' · ' + p.champion.points + ' pts</span>' : '') + '</div>' +
-        (top.length ? '<ol class="past-top">' + top.map(function (r) { return '<li><span>' + escapeHTML(r.nickname) + '</span><small>' + r.points + ' pts · ' + r.wins + 'V ' + r.draws + 'E ' + r.losses + 'D</small></li>'; }).join('') + '</ol>' : '<p class="club-muted">Sem partidas pontuadas.</p>') + '</div>';
+        (p.champion ? '<span class="season-champion"><span aria-hidden="true">♛</span> ' + profileLinkHtml(p.champion.nickname) + ' · ' + p.champion.points + ' pts</span>' : '') + '</div>' +
+        (top.length ? '<ol class="past-top">' + top.map(function (r) { return '<li><span>' + profileLinkHtml(r.nickname) + '</span><small>' + r.points + ' pts · ' + r.wins + 'V ' + r.draws + 'E ' + r.losses + 'D</small></li>'; }).join('') + '</ol>' : '<p class="club-muted">Sem partidas pontuadas.</p>') + '</div>';
     }).join('') + '</div>';
     html += '</div></div><div class="club-side-stack"><div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Como funciona</span><h2>Pontuação</h2></div></div>' +
       '<ul class="club-rules-list"><li><strong>Vitória</strong> 3 pontos</li><li><strong>Empate</strong> 1 ponto</li><li><strong>Derrota</strong> 0 pontos</li>' +
@@ -2833,7 +2995,7 @@
       html += '<ul class="friends-list">' + friends.map(function (f) {
         const isSent = sent && sent.to === f.nickname;
         return '<li class="friend-row"><span class="online-dot' + (f.online ? ' on' : '') + '" title="' + (f.online ? 'Online' : 'Offline') + '"></span>' +
-          '<div class="friend-info"><strong>' + escapeHTML(f.nickname) + '</strong><small>ELO ' + f.rating + ' · ' + f.games + ' jogo' + (f.games === 1 ? '' : 's') + ' · ' + f.winRate + '% vit.' +
+          '<div class="friend-info"><strong>' + profileLinkHtml(f.nickname) + '</strong><small>ELO ' + f.rating + ' · ' + f.games + ' jogo' + (f.games === 1 ? '' : 's') + ' · ' + f.winRate + '% vit.' +
           (f.title ? ' · ' + escapeHTML(f.title) : '') + '</small></div>' +
           '<div class="friend-actions">' +
           (isSent
@@ -2847,18 +3009,18 @@
     if (!incoming.length) html += '<div class="club-empty-note">Nenhum pedido pendente.</div>';
     else {
       html += '<ul class="request-list">' + incoming.map(function (r) {
-        return '<li class="request-row"><strong>' + escapeHTML(r.nickname) + '</strong><span class="request-actions">' +
+        return '<li class="request-row"><strong>' + profileLinkHtml(r.nickname) + '</strong><span class="request-actions">' +
           '<button class="btn primary sm" type="button" data-action="friend-accept" data-nickname="' + escapeHTML(r.nickname) + '">Aceitar</button>' +
           '<button class="btn ghost sm" type="button" data-action="friend-decline" data-nickname="' + escapeHTML(r.nickname) + '">Recusar</button></span></li>';
       }).join('') + '</ul>';
     }
-    if (outgoing.length) html += '<p class="club-muted outgoing-note">Enviados: ' + outgoing.map(function (r) { return escapeHTML(r.nickname); }).join(', ') + '</p>';
+    if (outgoing.length) html += '<p class="club-muted outgoing-note">Enviados: ' + outgoing.map(function (r) { return profileLinkHtml(r.nickname); }).join(', ') + '</p>';
     html += '</div>';
     const chs = (app.club.challenges || []).filter(function (c) { return c.expiresAt > Date.now(); });
     if (chs.length) {
       html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Desafios</span><h2>Recebidos</h2></div></div><ul class="request-list">' +
         chs.map(function (c) {
-          return '<li class="request-row"><div class="friend-info"><strong>' + escapeHTML(c.from) + '</strong><small>ELO ' + Number(c.fromRating || 1200) + ' · ' + escapeHTML(formatShortTime(c.timeControl)) + '</small></div>' +
+          return '<li class="request-row"><div class="friend-info"><strong>' + profileLinkHtml(c.from) + '</strong><small>ELO ' + Number(c.fromRating || 1200) + ' · ' + escapeHTML(formatShortTime(c.timeControl)) + '</small></div>' +
             '<span class="request-actions"><button class="btn primary sm" type="button" data-action="challenge-accept" data-id="' + escapeHTML(c.id) + '">Aceitar</button>' +
             '<button class="btn ghost sm" type="button" data-action="challenge-decline" data-id="' + escapeHTML(c.id) + '">Recusar</button></span></li>';
         }).join('') + '</ul></div>';
@@ -2875,17 +3037,17 @@
     let html = '<article class="tournament-card ' + t.status + '"><div class="tournament-head"><div>' +
       '<span class="eyebrow">' + escapeHTML(statusLabel) + ' · ' + escapeHTML(formatShortTime(t.timeControl)) + '</span>' +
       '<h3>' + escapeHTML(t.name) + '</h3><p class="club-muted">' + players.length + '/' + (t.size || 4) + ' jogadores' +
-      (t.createdBy ? ' · criado por ' + escapeHTML(t.createdBy) : '') + '</p></div>';
+      (t.createdBy ? ' · criado por ' + profileLinkHtml(t.createdBy) : '') + '</p></div>';
     if (t.status === 'open') {
       if (joined) html += '<div class="tourn-actions"><span class="friend-pending">Você está inscrito</span><button class="btn ghost sm" type="button" data-action="tournament-leave" data-id="' + escapeHTML(t.id) + '">Sair</button></div>';
       else if (!full) html += '<div class="tourn-actions"><button class="btn primary sm" type="button" data-action="tournament-join" data-id="' + escapeHTML(t.id) + '">Inscrever-se</button></div>';
     } else if (t.status === 'finished' && t.champion) {
-      html += '<div class="tourn-champion"><span aria-hidden="true">♛</span><div><small>Campeão</small><strong>' + escapeHTML(t.champion.nickname) + '</strong></div></div>';
+      html += '<div class="tourn-champion"><span aria-hidden="true">♛</span><div><small>Campeão</small><strong>' + profileLinkHtml(t.champion.nickname) + '</strong></div></div>';
     }
     html += '</div>';
     if (players.length) {
       html += '<div class="tourn-players">' + players.map(function (p) {
-        return '<span class="tourn-player' + (p.nickname === myNick ? ' me' : '') + '"><span class="online-dot' + (p.online ? ' on' : '') + '"></span>' + escapeHTML(p.nickname) + ' <small>' + p.rating + '</small></span>';
+        return '<span class="tourn-player' + (p.nickname === myNick ? ' me' : '') + '"><span class="online-dot' + (p.online ? ' on' : '') + '"></span>' + profileLinkHtml(p.nickname) + ' <small>' + p.rating + '</small></span>';
       }).join('') + '</div>';
     }
     if (t.matches && t.matches.length) {
@@ -2893,8 +3055,8 @@
         const aw = m.winner && m.a && m.winner.nickname === m.a.nickname;
         const bw = m.winner && m.b && m.winner.nickname === m.b.nickname;
         return '<div class="bracket-match' + (m.live ? ' live' : '') + '"><span class="bracket-label">' + escapeHTML(m.label) + (m.live ? ' · ao vivo' : '') + '</span>' +
-          '<div class="bracket-side' + (aw ? ' winner' : '') + '">' + (m.a ? escapeHTML(m.a.nickname) : 'A definir') + '</div>' +
-          '<div class="bracket-side' + (bw ? ' winner' : '') + '">' + (m.b ? escapeHTML(m.b.nickname) : 'A definir') + '</div></div>';
+          '<div class="bracket-side' + (aw ? ' winner' : '') + '">' + (m.a ? profileLinkHtml(m.a.nickname) : 'A definir') + '</div>' +
+          '<div class="bracket-side' + (bw ? ' winner' : '') + '">' + (m.b ? profileLinkHtml(m.b.nickname) : 'A definir') + '</div></div>';
       }).join('') + '</div>';
     }
     return html + '</article>';
@@ -2934,7 +3096,8 @@
     let html = '<div class="club-two-col"><div class="club-main-stack">';
     html += '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Meu perfil</span><h2>' + escapeHTML(p.nickname) + '</h2>' +
       '<p class="club-muted">Membro desde ' + escapeHTML(formatDateOnly(p.createdAt)) + ' · ' + escapeHTML(sea.name) + ' (termina em ' + escapeHTML(formatDateOnly(sea.endsAt)) + ')</p></div>' +
-      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div>';
+      '<div class="club-head-actions"><button class="btn outline sm" type="button" data-action="open-profile" data-nickname="' + escapeHTML(p.nickname) + '">Perfil público</button>' +
+      '<button class="btn outline sm" type="button" data-action="refresh-club">Atualizar</button></div></div>';
     html += '<div class="stat-grid">' + cards.map(function (c) {
       return '<div class="stat-card"><small>' + escapeHTML(c[0]) + '</small><strong>' + escapeHTML(String(c[1])) + '</strong></div>';
     }).join('') + '</div>';
@@ -2944,6 +3107,24 @@
       html += '<div class="honors-list"><h3>Honras</h3>' + p.honors.map(function (h) {
         return '<div class="honor-row"><span aria-hidden="true">♛</span><div><strong>' + escapeHTML(h.label) + '</strong><small>' + escapeHTML(formatDateOnly(h.at)) + '</small></div></div>';
       }).join('') + '</div>';
+    }
+    if (Array.isArray(p.achievements) && p.achievements.length) {
+      const unlockedCount = p.achievements.filter(function (b) { return b.unlocked; }).length;
+      html += '<div class="club-panel-section"><div class="club-panel-head"><div><span class="eyebrow">Conquistas</span><h3>' + unlockedCount + ' de ' + p.achievements.length + ' desbloqueadas</h3></div></div>' +
+        achievementsGridHtml(p.achievements) + '</div>';
+    }
+    if (p.tactics) {
+      const t = p.tactics;
+      html += '<div class="club-panel-section"><div class="club-panel-head"><div><span class="eyebrow">Academia Tática</span><h3>Treino e desafios</h3>' +
+        '<p class="club-muted">Progresso salvo na sua conta: Tática do Dia, Rush Tático, ranking e conquistas.</p></div>' +
+        '<button class="btn primary sm" type="button" data-action="open-tactics">Treinar agora</button></div>' +
+        '<div class="stat-grid">' +
+          [['Desafios resolvidos', t.totalSolved], ['Recorde no Rush', t.rushBest],
+            ['Sequência diária', t.dailyStreak + ' dia' + (t.dailyStreak === 1 ? '' : 's')],
+            ['Melhor sequência', t.bestDailyStreak + ' dia' + (t.bestDailyStreak === 1 ? '' : 's')],
+            ['Dias completos', t.dailySolvedDays], ['Rush jogados', t.rushRuns]].map(function (c) {
+            return '<div class="stat-card"><small>' + escapeHTML(c[0]) + '</small><strong>' + escapeHTML(String(c[1])) + '</strong></div>';
+          }).join('') + '</div></div>';
     }
     html += '</div>';
     const hist = data.history || [];
@@ -3205,6 +3386,837 @@
     refreshClubData(true);
   }
 
+  // ------------------------------------------------------------------ academia tática
+  function formatDateLong(dateKey) {
+    try {
+      const parts = String(dateKey).split('-').map(Number);
+      const d = new Date(parts[0], parts[1] - 1, parts[2]);
+      if (isNaN(d.getTime())) return dateKey;
+      return d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+    } catch (e) { return dateKey; }
+  }
+
+  function prefixMatchesPath(path, prefix) {
+    if (!prefix || !prefix.length || path.length < prefix.length) return false;
+    for (let i = 0; i < prefix.length; i++) if (path[i] !== prefix[i]) return false;
+    return true;
+  }
+  function pathsEqual(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function makePuzzleState(puzzle) {
+    const board = Tactics.parseBoard(puzzle.board);
+    const legal = board ? E.generateMoves(board, puzzle.turn) : [];
+    const movesByFrom = new Map();
+    legal.forEach(function (m) {
+      if (!movesByFrom.has(m.from)) movesByFrom.set(m.from, []);
+      movesByFrom.get(m.from).push(m);
+    });
+    let solutionPath = [];
+    try {
+      solutionPath = String(puzzle.solution).split(/[x-]/).map(function (sq) { return E.parseSquare(sq); })
+        .filter(function (idx) { return idx >= 0 && idx < 64; });
+    } catch (e) { solutionPath = []; }
+    return {
+      puzzle: puzzle, board: board, legal: legal, movesByFrom: movesByFrom,
+      solutionPath: solutionPath, selected: null, prefix: [],
+      status: 'idle', feedback: '', hintShown: false, revealed: false, wrongAttempts: 0
+    };
+  }
+
+  function handlePuzzleClick(st, idx) {
+    if (!st || !st.board || st.status === 'solved' || st.revealed) return 'ignored';
+    const piece = st.board[idx];
+    const own = piece !== 0 && E.sign(piece) === st.puzzle.turn;
+    if (st.selected != null) {
+      const prefix = st.prefix;
+      const candidates = (st.movesByFrom.get(st.selected) || []).filter(function (m) { return prefixMatchesPath(m.path, prefix); });
+      const nextCands = candidates.filter(function (m) { return m.path.length > prefix.length && m.path[prefix.length] === idx; });
+      if (nextCands.length) {
+        st.prefix = prefix.concat(idx);
+        st.feedback = '';
+        const terminal = nextCands.find(function (m) { return m.path.length === st.prefix.length; });
+        if (terminal) {
+          const ok = pathsEqual(terminal.path, st.solutionPath);
+          st.selected = null; st.prefix = [];
+          if (ok) { st.status = 'solved'; return 'solved'; }
+          st.wrongAttempts = (st.wrongAttempts || 0) + 1;
+          return 'wrong';
+        }
+        return 'progress';
+      }
+      if (idx === st.selected && prefix.length === 1) { st.selected = null; st.prefix = []; return 'deselect'; }
+      if (own && prefix.length === 1 && (st.movesByFrom.get(idx) || []).length) {
+        st.selected = idx; st.prefix = [idx]; st.feedback = ''; return 'select';
+      }
+      if (idx === st.selected) return 'ignored';
+      return 'invalid';
+    }
+    if (own) {
+      const moves = st.movesByFrom.get(idx) || [];
+      if (moves.length) { st.selected = idx; st.prefix = [idx]; st.feedback = ''; return 'select'; }
+      return 'no-moves';
+    }
+    return 'ignored';
+  }
+
+  function puzzleBoardHtml(st) {
+    if (!st || !st.board) return '';
+    const persp = st.puzzle.turn === -1 ? -1 : 1;
+    const solvedView = st.status === 'solved' || st.revealed;
+    const candidatesMap = new Map();
+    if (!solvedView && st.selected != null) {
+      (st.movesByFrom.get(st.selected) || []).forEach(function (m) {
+        if (!prefixMatchesPath(m.path, st.prefix) || m.path.length <= st.prefix.length) return;
+        const t = m.path[st.prefix.length];
+        const prev = candidatesMap.get(t);
+        if (prev === undefined || (m.isCapture && !prev)) candidatesMap.set(t, !!m.isCapture);
+      });
+    }
+    const pathPos = new Map();
+    if (solvedView) st.solutionPath.forEach(function (sq, i) { pathPos.set(sq, i); });
+    const cells = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const r = persp === 1 ? 7 - row : row;
+        const f = persp === 1 ? col : 7 - col;
+        const idx = r * 8 + f;
+        const dark = ((r + f) & 1) === 0;
+        let cls = 'sq' + (dark ? ' dark' : '');
+        if (solvedView) {
+          if (pathPos.has(idx)) cls += pathPos.get(idx) === 0 ? ' selected-from' : ' path-step';
+        } else {
+          if (st.selected === idx) cls += ' selected-from';
+          if (st.prefix.indexOf(idx) > 0) cls += ' path-step';
+          if (candidatesMap.has(idx)) {
+            cls += ' target playable';
+            if (candidatesMap.get(idx)) cls += ' capture-target';
+          } else if (st.selected == null && st.movesByFrom.has(idx)) {
+            cls += ' playable';
+          }
+        }
+        let inner = '';
+        if (row === 7) inner += '<span class="coord coord-file">' + E.FILES[f] + '</span>';
+        if (col === 0) inner += '<span class="coord coord-rank">' + String(r + 1) + '</span>';
+        const piece = st.board[idx];
+        if (piece !== 0) {
+          let pcls = pieceClassList(piece, ['puzzle-piece']);
+          if (!solvedView && st.selected === idx) pcls += ' selected';
+          inner += '<div class="' + pcls + '"><div class="piece-disc">' + CROWN_SVG + '</div></div>';
+        }
+        cells.push('<button type="button" class="' + cls + '" data-idx="' + idx + '" role="gridcell" aria-label="' + E.squareName(idx) + '">' + inner + '</button>');
+      }
+    }
+    return '<div class="board puzzle-board" id="tacticsBoard" role="grid" aria-label="Tabuleiro do desafio">' + cells.join('') + '</div>';
+  }
+
+  function syncDailyCardsFromStats() {
+    const d = app.tactics.daily;
+    if (!d) return;
+    const progress = Tactics.dailyProgress(app.tactics.localStats, d.dateKey);
+    d.order.forEach(function (key) {
+      const c = d.cards[key];
+      if (!c) return;
+      if (progress[key] && c.status !== 'solved') {
+        c.status = 'solved'; c.selected = null; c.prefix = []; c.feedback = '';
+      }
+    });
+    return progress;
+  }
+
+  function buildDailyState(dateKey) {
+    const puzzles = Tactics.dailyPuzzles(dateKey);
+    const progress = Tactics.dailyProgress(app.tactics.localStats, dateKey);
+    const cards = {};
+    const order = [];
+    puzzles.forEach(function (p) {
+      const key = Tactics.DIFFICULTY_KEYS[p.difficulty];
+      const st = makePuzzleState(p);
+      st.key = key;
+      if (progress[key]) { st.status = 'solved'; st.fromStats = true; }
+      cards[key] = st;
+      order.push(key);
+    });
+    const state = { dateKey: dateKey, order: order, cards: cards, activeKey: order[0] };
+    for (let i = 0; i < order.length; i++) {
+      if (cards[order[i]].status !== 'solved') { state.activeKey = order[i]; break; }
+    }
+    return state;
+  }
+
+  function ensureDailyState(force) {
+    const todayKey = Tactics.localDateKey(new Date());
+    app.tactics.dateKey = todayKey;
+    const d = app.tactics.daily;
+    if (force || !d || d.dateKey !== todayKey) {
+      app.tactics.daily = buildDailyState(todayKey);
+    } else {
+      syncDailyCardsFromStats();
+    }
+    return app.tactics.daily;
+  }
+
+  function mergedTacticsStats() {
+    const todayKey = app.tactics.dateKey || Tactics.localDateKey(new Date());
+    const local = Tactics.normalizeStats(app.tactics.localStats);
+    const acct = app.account.token && app.club.data && app.club.data.profile ? app.club.data.profile.tactics : null;
+    const localActive = Tactics.activeDailyStreak(local.daily, todayKey);
+    return {
+      totalSolved: Math.max(local.totalSolved, acct ? (acct.totalSolved || 0) : 0),
+      rushBest: Math.max(local.rushBest, acct ? (acct.rushBest || 0) : 0),
+      rushRuns: Math.max(local.rushRuns, acct ? (acct.rushRuns || 0) : 0),
+      dailyStreak: Math.max(localActive, acct ? (acct.dailyStreak || 0) : 0),
+      bestDailyStreak: Math.max(local.bestDailyStreak, acct ? (acct.bestDailyStreak || 0) : 0),
+      dailySolvedDays: Math.max(Object.keys(local.daily).length, acct ? (acct.dailySolvedDays || 0) : 0)
+    };
+  }
+
+  function mergeServerDailyProgress() {
+    const acct = app.club.data && app.club.data.profile ? app.club.data.profile.tactics : null;
+    if (!acct) return;
+    const stats = Tactics.normalizeStats(app.tactics.localStats);
+    let changed = false;
+    const today = acct.today;
+    if (today && Tactics.isDateKey(today.date)) {
+      const flags = ['easy', 'medium', 'hard'].filter(function (k) { return !!today[k]; });
+      if (flags.length) {
+        const prog = Object.assign({}, stats.dailyProgress[today.date] || {});
+        let progChanged = false;
+        flags.forEach(function (k) { if (!prog[k]) { prog[k] = true; progChanged = true; } });
+        if (progChanged) {
+          stats.dailyProgress[today.date] = prog;
+          if (prog.easy && prog.medium && prog.hard) stats.daily[today.date] = true;
+          const localStreak = Tactics.activeDailyStreak(stats.daily, app.tactics.dateKey || Tactics.localDateKey(new Date()));
+          stats.dailyStreak = Math.max(localStreak, acct.dailyStreak || 0);
+          stats.bestDailyStreak = Math.max(stats.bestDailyStreak, acct.bestDailyStreak || 0, Tactics.streakEndingAt(stats.daily, today.date));
+          changed = true;
+        }
+      }
+    }
+    const maxTotal = Math.max(stats.totalSolved, acct.totalSolved || 0);
+    const maxRushBest = Math.max(stats.rushBest, acct.rushBest || 0);
+    const maxRushRuns = Math.max(stats.rushRuns, acct.rushRuns || 0);
+    if (maxTotal !== stats.totalSolved || maxRushBest !== stats.rushBest || maxRushRuns !== stats.rushRuns) {
+      stats.totalSolved = maxTotal; stats.rushBest = maxRushBest; stats.rushRuns = maxRushRuns;
+      changed = true;
+    }
+    if (changed) {
+      app.tactics.localStats = stats;
+      saveTacticsStats(stats);
+      if (app.tactics.daily) syncDailyCardsFromStats();
+    }
+  }
+
+  function submitTactics(payload) {
+    if (!app.account.token || !accountServerAvailable() || app.online.serverOffline) return Promise.resolve(null);
+    const token = app.account.token;
+    return accountApi('/api/tactics/submit', Object.assign({ token: token }, payload)).then(function (data) {
+      if (app.account.token !== token) return data;
+      if (data && data.ok) {
+        if (app.club.data && app.club.data.profile) app.club.data.profile.tactics = data.tactics;
+        app.tactics.rankingNeedsRefresh = true;
+        app.tactics.ranking = null;
+        refreshClubData(true);
+        if (app.screen === 'tactics') renderTacticsStatsChip();
+        if (payload && payload.kind === 'rush') {
+          const localBest = Number(app.tactics.localStats && app.tactics.localStats.rushBest) || 0;
+          const serverBest = Number(data.tactics && data.tactics.rushBest) || 0;
+          if (data.newBest && localBest <= serverBest) toast(data.message || 'Novo recorde no Rush Tático!', 'success', 3600);
+          else toast('Resultado do Rush registrado.', 'success', 3200);
+        }
+      } else if (data && data.code === 'nao-autenticado') {
+        clearAccountLocal(); renderAccountUI();
+      }
+      return data;
+    }).catch(function () { return null; });
+  }
+
+  function tacticsSyncNoteHtml() {
+    if (app.account.token) {
+      return '<p class="tactics-sync-note">Resultados salvos neste aparelho e enviados para <strong>' + escapeHTML(app.account.nickname || '') + '</strong>, valendo conquistas e ranking.</p>';
+    }
+    return '<p class="tactics-sync-note">Você está treinando como visitante. <button type="button" class="link-btn" data-action="club-login">Entre na sua conta</button> para enviar resultados ao ranking e desbloquear conquistas.</p>';
+  }
+
+  function renderTacticsStatsChip() {
+    const el = $('#tacticsStatsChip');
+    if (!el) return;
+    const s = mergedTacticsStats();
+    const acct = !!(app.account.token && app.club.data && app.club.data.profile);
+    el.innerHTML =
+      '<div class="tactics-chip-item"><small>Sequência diária</small><strong>' + s.dailyStreak + (s.dailyStreak === 1 ? ' dia' : ' dias') + '</strong></div>' +
+      '<div class="tactics-chip-item"><small>Desafios resolvidos</small><strong>' + s.totalSolved + '</strong></div>' +
+      '<div class="tactics-chip-item"><small>Recorde no Rush</small><strong>' + s.rushBest + '</strong></div>' +
+      (acct ? '' : '<button class="btn outline sm" type="button" data-action="club-login">Entrar e sincronizar</button>');
+  }
+
+  function tacticsDailyHtml() {
+    const d = ensureDailyState();
+    const card = d.cards[d.activeKey] || d.cards[d.order[0]];
+    const progress = Tactics.dailyProgress(app.tactics.localStats, d.dateKey);
+    let html = '';
+    if (progress.complete) {
+      html += '<div class="tactics-complete-banner"><span class="tactics-complete-icon" aria-hidden="true">♛</span><div><strong>Tática do Dia concluída!</strong>' +
+        '<small>Você resolveu os três desafios de ' + escapeHTML(formatDateLong(d.dateKey)) + '. Volte amanhã para manter a sequência.</small></div></div>';
+    }
+    html += '<div class="tactics-daily-head"><div><span class="eyebrow">Tática do Dia · ' + escapeHTML(formatDateLong(d.dateKey)) + '</span>' +
+      '<h2>' + (progress.complete ? 'Três de três — missão cumprida' : 'Resolva os três desafios de hoje') + '</h2></div>' +
+      '<div class="tactics-progress"><strong>' + progress.solvedCount + '/3</strong><span>resolvidos hoje</span></div></div>';
+    html += '<div class="tactics-picker" role="tablist" aria-label="Desafios de hoje">';
+    d.order.forEach(function (key, i) {
+      const c = d.cards[key];
+      const p = c.puzzle;
+      const solved = c.status === 'solved';
+      const active = key === d.activeKey;
+      const statusTxt = solved ? 'Resolvido' : (c.revealed ? 'Revelado' : 'Aberto');
+      html += '<button type="button" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" class="tactics-pick' + (active ? ' active' : '') + (solved ? ' solved' : '') + '" data-action="tactics-pick" data-key="' + key + '">' +
+        '<span class="tactics-pick-check" aria-hidden="true">' + (solved ? '✓' : String(i + 1)) + '</span>' +
+        '<span class="tactics-pick-copy"><strong>' + escapeHTML(Tactics.DIFFICULTY_LABELS[p.difficulty] || '') + '</strong><small>' + escapeHTML(Tactics.MOTIF_LABELS[p.motif] || 'Tática') + '</small></span>' +
+        '<span class="tactics-pick-status">' + statusTxt + '</span></button>';
+    });
+    html += '</div>';
+    if (card) {
+      const p = card.puzzle;
+      const turnLabel = p.turn === -1 ? 'Pretas' : 'Brancas';
+      const difficultyLabel = Tactics.DIFFICULTY_LABELS[p.difficulty] || '';
+      const motifLabel = Tactics.MOTIF_LABELS[p.motif] || 'Tática';
+      const solved = card.status === 'solved';
+      const showSolution = solved || card.revealed;
+      html += '<div class="tactics-layout"><div class="panel tactics-board-wrap">' +
+        '<div class="board-frame tactics-board-frame">' + puzzleBoardHtml(card) + '</div>' +
+        '<p class="tactics-board-legend">' + (showSolution ? 'A linha destacada mostra a solução.' : 'Selecione uma peça e clique no destino. Em capturas em cadeia, clique em cada pouso até terminar o lance.') + '</p>' +
+        '</div><div class="panel tactics-side">' +
+        '<div class="tactics-side-head"><div class="tactics-side-tags"><span class="eyebrow">' + escapeHTML(difficultyLabel) + ' · ' + escapeHTML(turnLabel) + ' jogam</span>' +
+        '<span class="tactics-motif">' + escapeHTML(motifLabel) + '</span></div>' +
+        '<h2>' + escapeHTML(p.title) + '</h2></div>';
+      if (solved) {
+        html += '<div class="tactics-callout success"><strong>Desafio resolvido!</strong><p>Solução: <code class="tactics-solution">' + escapeHTML(p.solution) + '</code></p><p>' + escapeHTML(p.explanation) + '</p></div>';
+      } else if (card.revealed) {
+        html += '<div class="tactics-callout info"><strong>Solução revelada</strong><p>Solução: <code class="tactics-solution">' + escapeHTML(p.solution) + '</code></p><p>' + escapeHTML(p.explanation) + '</p>' +
+          '<p class="tactics-callout-note">Este desafio não conta como resolvido hoje — tente outro para treinar.</p></div>';
+      } else {
+        if (card.feedback) html += '<div class="tactics-callout danger" role="alert"><strong>Quase!</strong><p>' + escapeHTML(card.feedback) + '</p></div>';
+        else html += '<div class="tactics-callout"><strong>Qual é a melhor jogada para as ' + escapeHTML(turnLabel.toLowerCase()) + '?</strong><p>Existe uma única jogada que mantém a vantagem. Encontre-a no tabuleiro.</p></div>';
+        if (card.hintShown) html += '<div class="tactics-callout info"><strong>Dica</strong><p>' + escapeHTML(p.hint) + '</p></div>';
+      }
+      html += '<div class="tactics-actions">';
+      if (!showSolution) {
+        html += '<button class="btn outline sm" type="button" data-action="tactics-hint"' + (card.hintShown ? ' disabled' : '') + '>' + (card.hintShown ? 'Dica exibida' : 'Ver dica') + '</button>' +
+          '<button class="btn ghost sm" type="button" data-action="tactics-reveal">Ver solução</button>';
+      }
+      if (solved && progress.solvedCount < 3) html += '<button class="btn primary sm" type="button" data-action="tactics-next">Próximo desafio</button>';
+      html += '</div>' + tacticsSyncNoteHtml() + '</div></div>';
+    }
+    return html;
+  }
+
+  function rushHeartsHtml(lives) {
+    let out = '';
+    for (let i = 0; i < Tactics.RUSH_LIVES; i++) {
+      const alive = i < lives;
+      out += '<span class="rush-heart' + (alive ? '' : ' lost') + '" aria-hidden="true">' + (alive ? '♥' : '♡') + '</span>';
+    }
+    return out;
+  }
+
+  function tacticsRushHtml() {
+    const rush = app.tactics.rush;
+    if (rush.active && rush.current) {
+      const st = rush.current;
+      const p = st.puzzle;
+      const secs = Math.max(0, Math.ceil((rush.deadline - Date.now()) / 1000));
+      const clock = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
+      const nextBonus = Math.min(rush.streak, Tactics.RUSH_STREAK_CAP) * Tactics.RUSH_STREAK_BONUS;
+      const turnLabel = p.turn === -1 ? 'Pretas' : 'Brancas';
+      let html = '<div class="panel rush-hud">' +
+        '<div class="rush-hud-item rush-clock' + (secs <= 20 ? ' low' : '') + '" data-rush-clock-wrap><small>Tempo</small><strong data-rush-clock>' + clock + '</strong></div>' +
+        '<div class="rush-hud-item"><small>Pontos</small><strong data-rush-score>' + rush.score + '</strong></div>' +
+        '<div class="rush-hud-item"><small>Acertos</small><strong>' + rush.solved + '</strong></div>' +
+        '<div class="rush-hud-item"><small>Vidas</small><strong class="rush-lives">' + rushHeartsHtml(rush.lives) + '</strong></div>' +
+        '<div class="rush-hud-item"><small>Sequência</small><strong>' + rush.streak + (nextBonus > 0 ? ' <em>+' + nextBonus + '</em>' : '') + '</strong></div>' +
+        '</div>';
+      html += '<div class="tactics-layout"><div class="panel tactics-board-wrap">' +
+        '<div class="board-frame tactics-board-frame">' + puzzleBoardHtml(st) + '</div>' +
+        '<p class="tactics-board-legend">Toque na peça e no destino. Cada erro ou pulo custa uma vida; acertos seguidos aumentam o bônus.</p></div>' +
+        '<div class="panel tactics-side">' +
+        (rush.flash ? '<div class="rush-flash ' + escapeHTML(rush.flash.tone || 'success') + '">' + escapeHTML(rush.flash.text) + '</div>' : '') +
+        '<div class="tactics-side-head"><div class="tactics-side-tags"><span class="eyebrow">Rush Tático · ' + escapeHTML(Tactics.DIFFICULTY_LABELS[p.difficulty] || '') + ' · ' + escapeHTML(turnLabel) + ' jogam</span>' +
+        '<span class="tactics-motif">' + escapeHTML(Tactics.MOTIF_LABELS[p.motif] || 'Tática') + '</span></div>' +
+        '<h2>' + escapeHTML(p.title) + '</h2></div>';
+      if (st.feedback) html += '<div class="tactics-callout danger" role="alert"><strong>Vida perdida</strong><p>' + escapeHTML(st.feedback) + '</p></div>';
+      else html += '<div class="tactics-callout"><strong>Encontre a melhor jogada</strong><p>Pontuação: Fácil ' + Tactics.RUSH_BASE[1] + ', Médio ' + Tactics.RUSH_BASE[2] + ', Difícil ' + Tactics.RUSH_BASE[3] + '. Bônus de sequência: +' + Tactics.RUSH_STREAK_BONUS + ' por acerto seguido (até +' + (Tactics.RUSH_STREAK_CAP * Tactics.RUSH_STREAK_BONUS) + ').</p></div>';
+      html += '<div class="rush-actions"><button class="btn outline sm" type="button" data-action="rush-skip">Pular (−1 vida)</button>' +
+        '<button class="btn ghost sm" type="button" data-action="rush-quit">Encerrar e registrar</button></div>' +
+        '<p class="tactics-sync-note">O cronômetro não para. Pular ou errar zera a sequência de bônus.</p>' +
+        '</div></div>';
+      return html;
+    }
+    if (rush.finished && rush.lastResult) {
+      const r = rush.lastResult;
+      const merged = mergedTacticsStats();
+      const best = Math.max(merged.rushBest, r.rushBest || 0);
+      const reasonText = r.reason === 'lives' ? 'Você ficou sem vidas.' : r.reason === 'quit' ? 'Rush encerrado por você.' : 'O tempo de 3 minutos acabou.';
+      const isRecord = r.newBest || (r.serverNewBest && r.score >= best);
+      let syncLine;
+      if (r.pending) syncLine = 'Enviando resultado para sua conta…';
+      else if (r.synced) syncLine = 'Resultado salvo na sua conta e válido para o ranking.';
+      else if (app.account.token) syncLine = 'Resultado salvo neste aparelho. Entre novamente para sincronizar.';
+      else syncLine = 'Resultado salvo neste aparelho. Entre na sua conta para enviá-lo ao ranking.';
+      let html = '<div class="panel rush-summary">' +
+        '<div class="rush-summary-head"><span class="eyebrow">Rush Tático · Resultado</span>' + (isRecord ? '<span class="mode-tag">Novo recorde</span>' : '') + '</div>' +
+        '<h2>' + escapeHTML(reasonText) + '</h2>' +
+        '<div class="rush-summary-score"><strong>' + r.score + '</strong><span>pontos</span></div>' +
+        '<div class="stat-grid rush-result-grid">' +
+          '<div class="stat-card"><small>Desafios resolvidos</small><strong>' + r.solved + '</strong></div>' +
+          '<div class="stat-card"><small>Recorde pessoal</small><strong>' + best + '</strong></div>' +
+          '<div class="stat-card"><small>Rush jogados</small><strong>' + merged.rushRuns + '</strong></div>' +
+        '</div>' +
+        '<p class="tactics-sync-note">' + escapeHTML(syncLine) + '</p>' +
+        '<div class="tactics-actions"><button class="btn primary" type="button" data-action="rush-start">Jogar de novo</button>' +
+        '<button class="btn outline" type="button" data-action="tactics-goto-ranking">Ver ranking</button>' +
+        '<button class="btn ghost" type="button" data-action="tactics-goto-daily">Tática do Dia</button></div>' +
+        '</div>';
+      return html;
+    }
+    const merged = mergedTacticsStats();
+    const runs = Tactics.normalizeStats(app.tactics.localStats).runs || [];
+    return '<div class="tactics-layout"><div class="panel rush-intro">' +
+      '<span class="eyebrow">Rush Tático · ' + Math.round(Tactics.RUSH_SECONDS / 60) + ' minutos</span>' +
+      '<h2>Resolva o máximo de desafios antes do tempo acabar</h2>' +
+      '<p class="club-muted">Um desafio atrás do outro, com dificuldade variada e solução única. Você tem ' + Math.round(Tactics.RUSH_SECONDS / 60) + ' minutos e ' + Tactics.RUSH_LIVES + ' vidas.</p>' +
+      '<div class="rush-rules-grid">' +
+        '<div class="rush-rule"><strong>' + Tactics.RUSH_BASE[1] + ' / ' + Tactics.RUSH_BASE[2] + ' / ' + Tactics.RUSH_BASE[3] + ' pts</strong><span>Fácil, Médio e Difícil</span></div>' +
+        '<div class="rush-rule"><strong>+' + Tactics.RUSH_STREAK_BONUS + ' por sequência</strong><span>até +' + (Tactics.RUSH_STREAK_CAP * Tactics.RUSH_STREAK_BONUS) + ' de bônus</span></div>' +
+        '<div class="rush-rule"><strong>' + Tactics.RUSH_LIVES + ' vidas</strong><span>erro ou pulo custa 1 vida</span></div>' +
+      '</div>' +
+      '<div class="tactics-actions"><button class="btn primary" type="button" data-action="rush-start">Começar Rush Tático</button>' +
+      '<button class="btn outline" type="button" data-action="tactics-goto-ranking">Ver ranking</button></div>' +
+      tacticsSyncNoteHtml() + '</div>' +
+      '<div class="panel tactics-side"><div class="tactics-side-head"><span class="eyebrow">Seus números</span><h2>Recorde: ' + merged.rushBest + ' pts</h2></div>' +
+      '<div class="stat-grid"><div class="stat-card"><small>Recorde</small><strong>' + merged.rushBest + '</strong></div>' +
+      '<div class="stat-card"><small>Rush jogados</small><strong>' + merged.rushRuns + '</strong></div>' +
+      '<div class="stat-card"><small>Desafios resolvidos</small><strong>' + merged.totalSolved + '</strong></div></div>' +
+      (runs.length ? '<div class="rush-runs"><h3>Últimas corridas</h3>' + runs.map(function (run) {
+        return '<div class="rush-run-row"><span>' + escapeHTML(run.at ? formatDateTime(run.at) : '—') + '</span><strong>' + run.score + ' pts</strong><small>' + run.solved + ' acerto' + (run.solved === 1 ? '' : 's') + '</small></div>';
+      }).join('') + '</div>' : '<p class="club-muted">Nenhuma corrida ainda. O placar começa em 0 — experimente!</p>') +
+      '</div></div>';
+  }
+
+  function tacticsRankingHtml() {
+    const t = app.tactics;
+    const myNick = app.account.token ? ((app.club.data && app.club.data.profile && app.club.data.profile.nickname) || app.account.nickname) : null;
+    let html = '<div class="panel club-panel"><div class="club-panel-head"><div><span class="eyebrow">Ranking de treino</span><h2>Liga da Academia Tática</h2>' +
+      '<p class="club-muted">Ordenado pelo recorde no Rush, com desempate por desafios resolvidos e melhor sequência diária. Só aparecem contas com pelo menos um treino registrado.</p></div>' +
+      '<div class="club-head-actions"><button class="btn outline sm" type="button" data-action="tactics-refresh-ranking"' + (t.rankingLoading ? ' disabled' : '') + '>Atualizar</button></div></div>';
+    if (t.rankingLoading && !t.ranking) return html + '<div class="club-empty"><div class="waiting-pulse"><i></i>Carregando ranking de treino…</div></div></div>';
+    if (t.rankingError && !t.ranking) return html + '<div class="club-empty-note">' + escapeHTML(t.rankingError) + '</div></div>';
+    const rows = t.ranking || [];
+    if (!rows.length) return html + '<div class="club-empty-note">Ainda ninguém pontuou na Academia Tática. Resolva a Tática do Dia ou jogue o Rush para ser o primeiro!</div></div>';
+    html += '<div class="table-wrap"><table class="club-table tactics-ranking-table"><thead><tr><th>#</th><th>Jogador</th><th>Recorde Rush</th><th>Rush jogados</th><th>Resolvidos</th><th>Sequência</th><th>Melhor seq.</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      const me = myNick && r.nickname === myNick;
+      html += '<tr class="' + (me ? 'me' : '') + '"><td class="rank-cell"><span class="rank-badge rank-' + (r.rank <= 3 ? r.rank : 'n') + '">' + r.rank + '</span></td>' +
+        '<td><span class="player-cell"><span class="online-dot' + (r.online ? ' on' : '') + '" title="' + (r.online ? 'Online' : 'Offline') + '"></span>' + profileLinkHtml(r.nickname) + '</span></td>' +
+        '<td><strong>' + r.rushBest + '</strong></td><td>' + r.rushRuns + '</td><td>' + r.totalSolved + '</td>' +
+        '<td>' + (r.dailyStreak > 0 ? r.dailyStreak + ' dia' + (r.dailyStreak === 1 ? '' : 's') : '—') + '</td>' +
+        '<td>' + (r.bestDailyStreak > 0 ? r.bestDailyStreak + ' dia' + (r.bestDailyStreak === 1 ? '' : 's') : '—') + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+    if (!app.account.token) {
+      html += '<p class="tactics-sync-note">Você está como visitante. <button type="button" class="link-btn" data-action="club-login">Entre na sua conta</button> para registrar seus treinos e aparecer no ranking.</p>';
+    }
+    return html + '</div>';
+  }
+
+  function loadTacticsRanking() {
+    if (!accountServerAvailable() || app.online.serverOffline) {
+      app.tactics.rankingLoading = false;
+      app.tactics.rankingError = 'O ranking de treino precisa do servidor. Rode "npm start" e tente novamente.';
+      if (app.screen === 'tactics' && app.tactics.tab === 'ranking') renderTactics();
+      return;
+    }
+    if (app.tactics.rankingLoading) { app.tactics.rankingNeedsRefresh = true; return; }
+    app.tactics.rankingLoading = true;
+    app.tactics.rankingError = null;
+    if (app.screen === 'tactics' && app.tactics.tab === 'ranking') renderTactics();
+    accountApi('/api/tactics/ranking').then(function (data) {
+      app.tactics.rankingLoading = false;
+      app.tactics.rankingNeedsRefresh = false;
+      if (data && data.ok) { app.tactics.ranking = data.ranking || []; app.tactics.rankingError = null; }
+      else app.tactics.rankingError = (data && data.message) || 'Não foi possível carregar o ranking de treino.';
+      if (app.screen === 'tactics' && app.tactics.tab === 'ranking') renderTactics();
+    }).catch(function () {
+      app.tactics.rankingLoading = false;
+      app.tactics.rankingError = 'Sem conexão com o servidor.';
+      if (app.screen === 'tactics' && app.tactics.tab === 'ranking') renderTactics();
+    });
+  }
+
+  function renderTactics() {
+    $$('#tacticsTabs .tactics-tab').forEach(function (b) {
+      const active = b.getAttribute('data-tactics-tab') === app.tactics.tab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    renderTacticsStatsChip();
+    const el = $('#tacticsContent');
+    if (!el) return;
+    if (app.tactics.tab === 'rush') el.innerHTML = tacticsRushHtml();
+    else if (app.tactics.tab === 'ranking') el.innerHTML = tacticsRankingHtml();
+    else el.innerHTML = tacticsDailyHtml();
+  }
+
+  function setTacticsTab(tab) {
+    if (['daily', 'rush', 'ranking'].indexOf(tab) < 0) return;
+    Sound.init(); Sound.play('select');
+    app.tactics.tab = tab;
+    if (tab === 'ranking' && (!app.tactics.ranking || app.tactics.rankingNeedsRefresh)) loadTacticsRanking();
+    renderTactics();
+  }
+
+  function openTactics(tab) {
+    Sound.init(); Sound.play('select');
+    if (tab && ['daily', 'rush', 'ranking'].indexOf(tab) >= 0) app.tactics.tab = tab;
+    ensureDailyState();
+    showScreen('tactics');
+    renderTactics();
+    window.scrollTo(0, 0);
+    if (app.tactics.tab === 'ranking' && (!app.tactics.ranking || app.tactics.rankingNeedsRefresh)) loadTacticsRanking();
+  }
+
+  function advanceRushPuzzle() {
+    const rush = app.tactics.rush;
+    rush.queueIdx += 1;
+    if (!rush.queue || !rush.queue.length || rush.queueIdx >= rush.queue.length) {
+      rush.queue = Tactics.shufflePuzzles(Tactics.PUZZLES);
+      rush.queueIdx = 0;
+    }
+    rush.current = makePuzzleState(rush.queue[rush.queueIdx]);
+  }
+
+  function startRush() {
+    Sound.init(); Sound.play('select');
+    const rush = app.tactics.rush;
+    rush.active = true; rush.finished = false; rush.endedReason = null;
+    rush.score = 0; rush.solved = 0; rush.lives = Tactics.RUSH_LIVES; rush.streak = 0;
+    rush.deadline = Date.now() + Tactics.RUSH_SECONDS * 1000;
+    rush.queue = Tactics.shufflePuzzles(Tactics.PUZZLES);
+    rush.queueIdx = 0;
+    rush.current = makePuzzleState(rush.queue[0]);
+    rush.lastResult = null; rush.flash = null; rush.lastGain = 0;
+    app.tactics.tab = 'rush';
+    if (app.screen === 'tactics') renderTactics();
+  }
+
+  function abortRush() {
+    const rush = app.tactics.rush;
+    if (!rush) return;
+    rush.active = false; rush.finished = false; rush.current = null; rush.lastResult = null; rush.flash = null;
+    rush.queue = []; rush.queueIdx = 0; rush.deadline = 0;
+  }
+
+  function endRush(reason) {
+    const rush = app.tactics.rush;
+    if (!rush.active) return;
+    rush.active = false;
+    rush.finished = true;
+    rush.endedReason = reason || 'time';
+    rush.current = null;
+    const score = Math.max(0, Math.floor(Number(rush.score) || 0));
+    const solved = Math.max(0, Math.floor(Number(rush.solved) || 0));
+    const res = Tactics.applyRushResult(app.tactics.localStats, score, solved, Date.now());
+    app.tactics.localStats = res.stats;
+    saveTacticsStats(app.tactics.localStats);
+    const result = { score: score, solved: solved, reason: rush.endedReason, newBest: res.newBest, synced: false, serverNewBest: false, pending: false };
+    rush.lastResult = result;
+    app.tactics.rankingNeedsRefresh = true;
+    app.tactics.ranking = null;
+    Sound.play(res.newBest ? 'win' : (reason === 'lives' || reason === 'time' ? 'lose' : 'notify'));
+    if (app.account.token && accountServerAvailable() && !app.online.serverOffline) {
+      result.pending = true;
+      submitTactics({ kind: 'rush', score: score, solved: solved }).then(function (data) {
+        if (rush.lastResult !== result) return;
+        result.pending = false;
+        if (data && data.ok) {
+          result.synced = true;
+          result.serverNewBest = !!data.newBest;
+          if (data.tactics) result.rushBest = data.tactics.rushBest;
+        }
+        if (app.screen === 'tactics' && app.tactics.rush.finished) renderTactics();
+      });
+    }
+    if (app.tactics.tab !== 'rush') {
+      toast('Rush Tático encerrado: ' + score + ' ponto' + (score === 1 ? '' : 's') + '.', 'info', 3600);
+    }
+    if (app.screen === 'tactics') renderTactics();
+  }
+
+  function skipRushPuzzle() {
+    const rush = app.tactics.rush;
+    if (!rush.active || !rush.current) return;
+    rush.lives -= 1;
+    rush.streak = 0;
+    Sound.play('illegal');
+    if (rush.lives <= 0) {
+      rush.flash = { text: 'Sem vidas!', tone: 'danger' };
+      endRush('lives');
+      return;
+    }
+    rush.flash = { text: 'Desafio pulado: −1 vida', tone: 'danger' };
+    advanceRushPuzzle();
+    renderTactics();
+  }
+
+  function updateRushClock() {
+    const rush = app.tactics.rush;
+    if (!rush.active) return;
+    const msLeft = rush.deadline - Date.now();
+    if (msLeft <= 0) { endRush('time'); return; }
+    const secs = Math.ceil(msLeft / 1000);
+    const label = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
+    $$('[data-rush-clock]').forEach(function (el) { setText(el, label); });
+    $$('[data-rush-clock-wrap]').forEach(function (el) { el.classList.toggle('low', secs <= 20); });
+  }
+
+  function onDailySolved(card) {
+    const d = app.tactics.daily;
+    if (!d || !card) return;
+    card.status = 'solved'; card.selected = null; card.prefix = []; card.feedback = '';
+    const res = Tactics.applyDailySolve(app.tactics.localStats, d.dateKey, card.key);
+    app.tactics.localStats = res.stats;
+    saveTacticsStats(app.tactics.localStats);
+    app.tactics.rankingNeedsRefresh = true;
+    app.tactics.ranking = null;
+    Sound.play('win');
+    const streak = Tactics.activeDailyStreak(res.stats.daily, d.dateKey);
+    if (res.firstCompletion) toast('Tática do Dia concluída! Sequência de ' + streak + ' dia' + (streak === 1 ? '' : 's') + '.', 'success', 4200);
+    else if (res.newlySolved) toast('Desafio resolvido!', 'success', 2400);
+    if (app.account.token && accountServerAvailable()) {
+      submitTactics({ kind: 'daily', date: d.dateKey, difficulty: card.key }).then(function (data) {
+        if (data && data.ok) {
+          const stillCard = app.tactics.daily && app.tactics.daily.cards && app.tactics.daily.cards[card.key];
+          if (stillCard) stillCard.fromStats = false;
+          if (app.screen === 'tactics' && app.tactics.tab === 'daily') renderTacticsStatsChip();
+        }
+      });
+    }
+  }
+
+  function onTacticsSquareClick(idx) {
+    if (app.screen !== 'tactics') return;
+    if (app.tactics.tab === 'daily') {
+      const d = ensureDailyState();
+      const card = d.cards[d.activeKey];
+      if (!card) return;
+      const res = handlePuzzleClick(card, idx);
+      if (res === 'select' || res === 'deselect') Sound.play('select');
+      else if (res === 'progress') Sound.play('move');
+      else if (res === 'invalid' || res === 'no-moves') Sound.play('illegal');
+      else if (res === 'wrong') {
+        card.feedback = 'Essa jogada é legal, mas não é a melhor. Tente outra vez.';
+        Sound.play('illegal');
+      } else if (res === 'solved') {
+        card.feedback = '';
+        onDailySolved(card);
+        renderTactics();
+        return;
+      }
+      renderTactics();
+      return;
+    }
+    if (app.tactics.tab === 'rush') {
+      const rush = app.tactics.rush;
+      if (!rush.active || !rush.current) return;
+      const st = rush.current;
+      const res = handlePuzzleClick(st, idx);
+      if (res === 'select' || res === 'deselect') Sound.play('select');
+      else if (res === 'progress') Sound.play('move');
+      else if (res === 'invalid' || res === 'no-moves') Sound.play('illegal');
+      else if (res === 'wrong') {
+        rush.lives -= 1;
+        rush.streak = 0;
+        st.feedback = 'Jogada errada! Você perdeu 1 vida.';
+        Sound.play('illegal');
+        if (rush.lives <= 0) { rush.flash = { text: 'Sem vidas!', tone: 'danger' }; endRush('lives'); return; }
+        rush.flash = { text: 'Vida perdida: −1', tone: 'danger' };
+        renderTactics();
+        return;
+      } else if (res === 'solved') {
+        const points = Tactics.rushPoints(st.puzzle.difficulty, rush.streak);
+        rush.score += points;
+        rush.solved += 1;
+        rush.streak += 1;
+        rush.lastGain = points;
+        rush.flash = { text: 'Acerto! +' + points + ' pontos', tone: 'success' };
+        Sound.play('notify');
+        advanceRushPuzzle();
+        renderTactics();
+        return;
+      }
+      renderTactics();
+    }
+  }
+
+  // ------------------------------------------------------------------ perfil público e conquistas
+  function achievementsGridHtml(list) {
+    return '<div class="badge-grid">' + (list || []).map(function (b) {
+      const prog = b.progress || { current: 0, target: 1 };
+      const pct = Math.max(0, Math.min(100, Math.round((Number(prog.current) || 0) / Math.max(1, Number(prog.target) || 1) * 100)));
+      return '<div class="achievement-card ' + (b.unlocked ? 'unlocked' : 'locked') + '">' +
+        '<span class="achievement-icon" aria-hidden="true">' + escapeHTML(b.icon || '★') + '</span>' +
+        '<div class="achievement-body"><strong>' + escapeHTML(b.title) + '</strong><small>' + escapeHTML(b.desc) + '</small>' +
+        '<div class="achievement-meter"><span style="width:' + (b.unlocked ? 100 : pct) + '%"></span></div>' +
+        '<em>' + (b.unlocked ? 'Desbloqueada' : escapeHTML(String(prog.current)) + ' / ' + escapeHTML(String(prog.target))) + '</em></div>' +
+        '<span class="achievement-check" aria-hidden="true">' + (b.unlocked ? '✓' : '·') + '</span></div>';
+    }).join('') + '</div>';
+  }
+
+  function profileModalHtml() {
+    const pv = app.profileView;
+    const nick = pv.nick || '';
+    const headClose = '<button class="icon-close" type="button" data-modal-close aria-label="Fechar perfil">×</button>';
+    if (!pv.data) {
+      const head = '<div class="modal-head"><div><span class="eyebrow">Perfil público</span><h2>' + escapeHTML(nick) + '</h2></div>' + headClose + '</div>';
+      if (pv.error) {
+        return head + '<p class="modal-lead">' + escapeHTML(pv.error) + '</p>' +
+          '<div class="modal-actions"><button class="btn outline" type="button" data-action="profile-retry" data-nickname="' + escapeHTML(nick) + '">Tentar novamente</button>' +
+          '<button class="btn primary" type="button" data-modal-close>Fechar</button></div>';
+      }
+      return head + '<div class="club-empty"><div class="waiting-pulse"><i></i>Carregando perfil de ' + escapeHTML(nick) + '…</div></div>';
+    }
+    const data = pv.data, p = data.profile, st = p.stats, sea = p.season, t = p.tactics;
+    const ach = Array.isArray(p.achievements) ? p.achievements : [];
+    const unlockedCount = ach.filter(function (b) { return b.unlocked; }).length;
+    const relation = data.relation || 'none';
+    const upd = pv.loading ? ' <span class="profile-updating">atualizando…</span>' : '';
+    let html = '<div class="modal-head"><div><span class="eyebrow">Perfil público' + upd + '</span><h2>' + escapeHTML(p.nickname) + '</h2></div>' + headClose + '</div>';
+    html += '<div class="profile-hero"><span class="profile-avatar" aria-hidden="true">' + escapeHTML((p.nickname || '?').slice(0, 1).toUpperCase()) + '</span>' +
+      '<div class="profile-hero-meta"><div class="profile-hero-name"><strong>' + escapeHTML(p.nickname) + '</strong>' +
+      (p.title ? '<span class="club-title-tag">' + escapeHTML(p.title) + '</span>' : '') +
+      '<span class="profile-presence"><span class="online-dot' + (p.online ? ' on' : '') + '"></span>' + (p.online ? 'Online' : 'Offline') + '</span></div>' +
+      '<small>Membro desde ' + escapeHTML(formatDateOnly(p.createdAt)) + ' · ELO ' + p.rating + ' (pico ' + p.peakRating + ')' + (p.rank ? ' · #' + p.rank + ' no ranking' : '') + '</small>' +
+      '<small>' + escapeHTML(sea.name) + ' · ' + sea.points + ' pts · ' + sea.games + ' jogos</small></div></div>';
+    html += '<div class="profile-relation-actions">';
+    if (relation === 'self') {
+      html += '<button class="btn primary sm" type="button" data-action="profile-open-club">Abrir meu perfil no clube</button>' +
+        '<button class="btn outline sm" type="button" data-action="profile-open-tactics">Academia Tática</button>';
+    } else if (relation === 'friend') {
+      html += '<button class="btn primary sm" type="button" data-action="profile-challenge" data-nickname="' + escapeHTML(p.nickname) + '"' + (p.online ? '' : ' disabled title="Jogador offline"') + '>Desafiar para partida</button>' +
+        '<button class="btn ghost sm" type="button" data-action="profile-remove-friend" data-nickname="' + escapeHTML(p.nickname) + '">Remover amigo</button>';
+    } else if (relation === 'incoming') {
+      html += '<button class="btn primary sm" type="button" data-action="profile-accept-friend" data-nickname="' + escapeHTML(p.nickname) + '">Aceitar pedido de amizade</button>' +
+        '<button class="btn ghost sm" type="button" data-action="profile-decline-friend" data-nickname="' + escapeHTML(p.nickname) + '">Recusar</button>';
+    } else if (relation === 'outgoing') {
+      html += '<span class="profile-relation-tag">Pedido de amizade enviado</span>';
+    } else {
+      html += '<button class="btn primary sm" type="button" data-action="profile-add-friend" data-nickname="' + escapeHTML(p.nickname) + '">Adicionar amigo</button>';
+    }
+    html += '</div>';
+    const cards = [
+      ['ELO', p.rating], ['Pico de ELO', p.peakRating], ['Posição', p.rank ? '#' + p.rank : '—'],
+      ['Partidas', st.games], ['Vitórias', st.wins], ['Derrotas', st.losses], ['Empates', st.draws], ['Aproveitamento', st.winRate + '%'],
+      ['Sequência', st.currentStreak + ' vit.'], ['Melhor sequência', st.bestStreak], ['Torneios ganhos', st.tournamentsWon], ['Amigos', p.friendsCount != null ? p.friendsCount : '—']
+    ];
+    html += '<div class="stat-grid">' + cards.map(function (c) {
+      return '<div class="stat-card"><small>' + escapeHTML(c[0]) + '</small><strong>' + escapeHTML(String(c[1])) + '</strong></div>';
+    }).join('') + '</div>';
+    html += '<div class="profile-columns"><div class="profile-col"><div class="panel club-panel profile-panel">' +
+      '<div class="club-panel-head"><div><span class="eyebrow">Conquistas</span><h3>' + unlockedCount + ' de ' + ach.length + ' desbloqueadas</h3></div></div>' +
+      achievementsGridHtml(ach) + '</div></div>';
+    html += '<div class="profile-col"><div class="panel club-panel profile-panel">' +
+      '<div class="club-panel-head"><div><span class="eyebrow">Academia Tática</span><h3>' + (t ? t.totalSolved : 0) + ' desafios resolvidos</h3></div></div>' +
+      '<div class="stat-grid">' +
+        '<div class="stat-card"><small>Recorde Rush</small><strong>' + (t ? t.rushBest : 0) + '</strong></div>' +
+        '<div class="stat-card"><small>Sequência diária</small><strong>' + (t ? t.dailyStreak : 0) + '</strong></div>' +
+        '<div class="stat-card"><small>Melhor sequência</small><strong>' + (t ? t.bestDailyStreak : 0) + '</strong></div>' +
+        '<div class="stat-card"><small>Dias completos</small><strong>' + (t ? t.dailySolvedDays : 0) + '</strong></div>' +
+      '</div>';
+    if (p.honors && p.honors.length) {
+      html += '<div class="honors-list"><h3>Honras</h3>' + p.honors.slice(0, 4).map(function (h) {
+        return '<div class="honor-row"><span aria-hidden="true">♛</span><div><strong>' + escapeHTML(h.label) + '</strong><small>' + escapeHTML(formatDateOnly(h.at)) + '</small></div></div>';
+      }).join('') + '</div>';
+    }
+    if (t && Array.isArray(t.runs) && t.runs.length) {
+      html += '<div class="rush-runs"><h3>Últimos Rushes</h3>' + t.runs.map(function (run) {
+        return '<div class="rush-run-row"><span>' + escapeHTML(run.at ? formatDateTime(run.at) : '—') + '</span><strong>' + run.score + ' pts</strong><small>' + run.solved + ' acerto' + (run.solved === 1 ? '' : 's') + '</small></div>';
+      }).join('') + '</div>';
+    }
+    html += '</div></div></div>';
+    const hist = data.history || [];
+    if (hist.length) {
+      html += '<div class="panel club-panel profile-panel profile-history"><div class="club-panel-head"><div><span class="eyebrow">Histórico</span><h3>Partidas recentes</h3></div></div>' +
+        '<div class="table-wrap"><table class="club-table history-table"><thead><tr><th>Quando</th><th>Modo</th><th>Adversário</th><th>Resultado</th><th>ELO</th></tr></thead><tbody>' +
+        hist.slice(0, 8).map(function (h) {
+          const resultClass = h.result === 'win' ? 'res-win' : h.result === 'loss' ? 'res-loss' : 'res-draw';
+          const delta = Number(h.ratingChange) || 0;
+          const deltaTxt = h.rated ? ((delta > 0 ? '+' : '') + delta) : '—';
+          return '<tr><td class="nowrap">' + escapeHTML(formatDateTime(h.at)) + '</td><td>' + escapeHTML(MODE_LABELS[h.mode] || 'Online') + '</td><td>' + escapeHTML(h.opponent || 'Adversário') + '</td>' +
+            '<td><span class="result-pill ' + resultClass + '">' + escapeHTML(RESULT_LABELS[h.result] || h.result || '—') + '</span></td>' +
+            '<td class="' + (delta > 0 ? 'delta-up' : delta < 0 ? 'delta-down' : '') + '">' + escapeHTML(deltaTxt) + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    }
+    return html;
+  }
+
+  function updateProfileModal() {
+    const root = $('#modalRoot');
+    if (!root || !app.modal || app.modal.kind !== 'profile') return;
+    const card = root.querySelector('.modal-card');
+    if (card) card.innerHTML = profileModalHtml();
+  }
+
+  function loadProfile(nick) {
+    const name = String(nick || '').trim();
+    if (!name) return;
+    if (!app.profileView || app.profileView.nick !== name) {
+      app.profileView = { nick: name, loading: true, data: null, error: null };
+    }
+    const pv = app.profileView;
+    pv.loading = true; pv.error = null;
+    if (pv.data) updateProfileModal();
+    if (!accountServerAvailable() || app.online.serverOffline) {
+      pv.loading = false;
+      if (!pv.data) pv.error = 'O perfil público precisa do servidor. Rode "npm start" e tente novamente.';
+      updateProfileModal();
+      return;
+    }
+    const headers = {};
+    if (app.account.token) headers.Authorization = 'Bearer ' + app.account.token;
+    fetch(apiPath('/api/profile?nick=' + encodeURIComponent(name)), { method: 'GET', headers: headers })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, message: 'Resposta inválida do servidor.' }; }); })
+      .then(function (data) {
+        if (app.profileView !== pv || pv.nick !== name) return;
+        pv.loading = false;
+        if (data && data.ok) { pv.data = data; pv.error = null; }
+        else { pv.error = (data && data.message) || 'Não foi possível carregar o perfil.'; }
+        updateProfileModal();
+      })
+      .catch(function () {
+        if (app.profileView !== pv || pv.nick !== name) return;
+        pv.loading = false;
+        if (!pv.data) pv.error = 'Sem conexão com o servidor.';
+        updateProfileModal();
+      });
+  }
+
+  function openProfileModal(nick) {
+    const name = String(nick || '').trim();
+    if (!name) return;
+    Sound.init(); Sound.play('select');
+    const prev = app.profileView && app.profileView.data && app.profileView.data.profile && app.profileView.data.profile.nickname === name ? app.profileView.data : null;
+    app.profileView = { nick: name, loading: true, data: prev, error: null };
+    openModal(profileModalHtml(), { label: 'Perfil de ' + name, cardClass: 'profile-modal-card' });
+    if (app.modal) app.modal.kind = 'profile';
+    loadProfile(name);
+  }
+
+  function reloadProfileModal() {
+    if (app.modal && app.modal.kind === 'profile' && app.profileView && app.profileView.nick) loadProfile(app.profileView.nick);
+  }
+
   // ------------------------------------------------------------------ ações
   function askResign() {
     if (!app.game || app.game.status !== 'playing') return;
@@ -3339,6 +4351,93 @@
       case 'tournament-create': createTournament(); break;
       case 'tournament-join': joinTournament(el.dataset.id || ''); break;
       case 'tournament-leave': leaveTournament(el.dataset.id || ''); break;
+      case 'open-profile': openProfileModal(el.dataset.nickname || ''); break;
+      case 'profile-retry': {
+        const nick = el.dataset.nickname || (app.profileView && app.profileView.nick) || '';
+        if (!nick) break;
+        app.profileView.loading = true; app.profileView.error = null;
+        updateProfileModal();
+        loadProfile(nick);
+        break;
+      }
+      case 'profile-add-friend': {
+        const nick = el.dataset.nickname || '';
+        if (!app.account.token) {
+          closeModal(false);
+          showAccountModal({ mode: 'login', note: 'Entre na sua conta para adicionar amigos.' });
+          break;
+        }
+        postClub('/api/friends/request', { nickname: nick }).then(function () { reloadProfileModal(); });
+        break;
+      }
+      case 'profile-accept-friend':
+        postClub('/api/friends/respond', { nickname: el.dataset.nickname || '', accept: true }).then(function () { reloadProfileModal(); });
+        break;
+      case 'profile-decline-friend':
+        postClub('/api/friends/respond', { nickname: el.dataset.nickname || '', accept: false }).then(function () { reloadProfileModal(); });
+        break;
+      case 'profile-remove-friend': {
+        const nick = el.dataset.nickname || '';
+        showConfirm({
+          eyebrow: 'Amigos', title: 'Remover ' + nick + ' dos amigos?',
+          text: 'Os desafios pendentes entre vocês serão cancelados.',
+          confirmLabel: 'Remover', cancelLabel: 'Cancelar', danger: true,
+          onConfirm: function () { postClub('/api/friends/remove', { nickname: nick }).then(function () { openProfileModal(nick); }); }
+        });
+        break;
+      }
+      case 'profile-challenge':
+        closeModal(false);
+        Sound.init();
+        sendChallengeTo(el.dataset.nickname || '');
+        break;
+      case 'profile-open-club': closeModal(false); openClub('profile'); break;
+      case 'profile-open-tactics': closeModal(false); openTactics(); break;
+      case 'open-tactics': closeModal(false); openTactics(); break;
+      case 'tactics-pick': {
+        const d = ensureDailyState();
+        const key = el.dataset.key || '';
+        if (d.cards[key]) { Sound.init(); Sound.play('select'); d.activeKey = key; renderTactics(); }
+        break;
+      }
+      case 'tactics-hint': {
+        const d = ensureDailyState();
+        const c = d.cards[d.activeKey];
+        if (c && !c.hintShown) { c.hintShown = true; Sound.init(); Sound.play('select'); renderTactics(); }
+        break;
+      }
+      case 'tactics-reveal': {
+        const d = ensureDailyState();
+        const c = d.cards[d.activeKey];
+        if (c && c.status !== 'solved' && !c.revealed) {
+          c.revealed = true; c.selected = null; c.prefix = []; c.feedback = '';
+          Sound.init(); Sound.play('select'); renderTactics();
+        }
+        break;
+      }
+      case 'tactics-next': {
+        const d = ensureDailyState();
+        const idx = d.order.indexOf(d.activeKey);
+        let nextKey = null;
+        for (let i = 1; i <= d.order.length; i++) {
+          const k = d.order[(idx + i) % d.order.length];
+          if (d.cards[k] && d.cards[k].status !== 'solved') { nextKey = k; break; }
+        }
+        if (nextKey) { d.activeKey = nextKey; Sound.init(); Sound.play('select'); renderTactics(); }
+        break;
+      }
+      case 'rush-start': startRush(); break;
+      case 'rush-skip': skipRushPuzzle(); break;
+      case 'rush-quit': endRush('quit'); break;
+      case 'tactics-goto-daily': setTacticsTab('daily'); break;
+      case 'tactics-goto-rush': setTacticsTab('rush'); break;
+      case 'tactics-goto-ranking': setTacticsTab('ranking'); break;
+      case 'tactics-refresh-ranking': loadTacticsRanking(); break;
+      case 'appearance-theme': {
+        const theme = el.getAttribute('data-theme') || '';
+        if (BOARD_THEMES.indexOf(theme) >= 0) { Sound.init(); Sound.play('select'); setBoardTheme(theme); }
+        break;
+      }
       default: break;
     }
   }
@@ -3370,6 +4469,12 @@
       e.preventDefault();
       submitAccountForm(form);
     });
+    if (modalRoot) modalRoot.addEventListener('change', function (e) {
+      const cb = e.target.closest ? e.target.closest('[data-coords-toggle]') : null;
+      if (!cb) return;
+      Sound.init(); Sound.play('select');
+      setShowCoords(!!cb.checked);
+    });
     if (modalRoot) modalRoot.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter') return;
       const tabBtn = e.target.closest && e.target.closest('[data-action="account-tab"]');
@@ -3396,6 +4501,7 @@
     on('#btnBackHome', 'click', requestExitGame);
     on('#btnRulesGame', 'click', showRulesModal);
     on('#btnDownloadPgnTop', 'click', downloadPdn);
+    on('#btnAppearanceGame', 'click', openAppearanceModal);
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
@@ -3440,6 +4546,7 @@
     Sound.setEnabled(settings.sound);
     updateSoundUI();
     updateHomeSettingsUI();
+    applyAppearance();
     renderAccountUI();
     buildHeroBoard();
     bindHomeEvents();
@@ -3456,6 +4563,7 @@
         const label = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
         $$('[data-queue-elapsed]').forEach(function (el) { setText(el, label); });
       }
+      if (app.tactics.rush.active) updateRushClock();
       if (app.screen !== 'game' || !app.game) return;
       updateClocksTick();
       if (app.mode === 'online' && app.game.status === 'playing' && app.online.roomCode) {

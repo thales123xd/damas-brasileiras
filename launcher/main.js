@@ -1,6 +1,8 @@
 /*
  * Damas Brasil Launcher — processo principal do Electron.
  * - Janela própria do launcher (login, novidades, botão Jogar, atualizações)
+ * - Janela do jogo como app nativo (sem moldura, controles próprios) usando a
+ *   interface empacotada; servidor remoto opcional só para contas/clube/online
  * - Servidor local embutido (offline / aparelho único) ou servidor remoto configurado
  * - Login por apelido + senha (apelido único, sem diferenciar maiúsculas/minúsculas)
  * - Atualização automática via electron-updater (feed configurável)
@@ -276,11 +278,16 @@ function createGameWindow() {
   if (gameWindow && !gameWindow.isDestroyed()) { gameWindow.focus(); return; }
   const nick = session ? session.nickname : '';
   const token = session ? session.token : '';
+  // A interface do jogo sempre vem empacotada no app (servidor local embutido);
+  // o servidor remoto, quando configurado, é usado só para contas/clube/partidas online.
+  const remoteBase = net.normalizeServerUrl(config && config.serverUrl, '');
+  const uiUrl = localUrl || remoteBase || apiBase();
   gameWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 980,
     minHeight: 640,
+    frame: false,
     show: false,
     backgroundColor: '#0c1326',
     title: 'Damas Brasil',
@@ -291,7 +298,11 @@ function createGameWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: ['--damas-nick=' + nick, '--damas-token=' + token]
+      additionalArguments: [
+        '--damas-nick=' + nick,
+        '--damas-token=' + token,
+        '--damas-api-base=' + remoteBase
+      ]
     }
   });
   gameWindow.setMenuBarVisibility(false);
@@ -314,7 +325,7 @@ function createGameWindow() {
     if (/^https?:\/\//i.test(details.url)) shell.openExternal(details.url).catch(function () {});
     return { action: 'deny' };
   });
-  gameWindow.loadURL(apiBase()).catch(function () { /* erros de rede são tratados pelo próprio jogo */ });
+  gameWindow.loadURL(uiUrl).catch(function () { /* erros de rede são tratados pelo próprio jogo */ });
 }
 
 async function buildState() {

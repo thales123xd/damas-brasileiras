@@ -145,6 +145,28 @@ test('rotas do antigo login com Google não existem mais', async function () {
   assert.equal(google.body.code, 'nao-encontrado');
 });
 
+test('API e /health liberam CORS para o app de desktop usar servidor remoto', async function () {
+  const preflight = await fetch('http://127.0.0.1:' + PORT + '/api/login', {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://localhost:55555', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type, authorization' }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+  assert.match(preflight.headers.get('access-control-allow-headers') || '', /authorization/i);
+
+  const login = await fetch('http://127.0.0.1:' + PORT + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:55555' },
+    body: JSON.stringify({ nickname: 'Mariasilva', password: 'senha123' })
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.headers.get('access-control-allow-origin'), '*');
+
+  const health = await fetch('http://127.0.0.1:' + PORT + '/health', { headers: { Origin: 'http://localhost:55555' } });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('access-control-allow-origin'), '*');
+});
+
 test('cadastro recusa apelido inválido e senha curta', async function () {
   const badNick = await postJson('/api/register', { nickname: 'ab', password: 'senha123' });
   assert.equal(badNick.status, 400);

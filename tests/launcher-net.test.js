@@ -14,6 +14,22 @@ test('normalizeServerUrl aceita apenas http(s) e remove barra final', function (
   assert.equal(net.normalizeServerUrl(null, 'local'), 'local');
 });
 
+test('app de desktop carrega a interface empacotada e aceita servidor remoto só para dados', function () {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = path.join(__dirname, '..');
+  const preload = fs.readFileSync(path.join(root, 'launcher', 'game-preload.js'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'launcher', 'main.js'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
+  assert.match(preload, /damasApp/);
+  assert.match(preload, /damas-api-base/);
+  assert.match(preload, /app-win-controls/);
+  assert.match(main, /frame:\s*false/);
+  assert.match(main, /--damas-api-base=/);
+  assert.match(app, /APP_API_BASE/);
+  assert.match(app, /apiPath\('\/health'\)/);
+});
+
 test('launcher não expõe mais API de login com Google', function () {
   const fs = require('node:fs');
   const path = require('node:path');
