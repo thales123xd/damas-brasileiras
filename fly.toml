@@ -1,0 +1,40 @@
+# Fly.io — plano Free (US$ 5/mês de uso incluso, exige cartão).
+# Um Machine shared-cpu-1x de 256 MB + volume de 1 GB fica bem abaixo disso (~US$ 2,34/mês).
+#
+# Primeira vez:
+#   fly auth login
+#   fly launch --no-deploy --copy-config --name damas-brasil-seu-nome
+#   fly volumes create damas_data --region gru --size 1
+#   fly deploy
+#
+# Depois: https://<app>.fly.dev  -> coloque em "serverUrl" no config.json do launcher.
+
+app = "damas-brasil"
+primary_region = "gru"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+  ACCOUNTS_FILE = "/data/accounts.json"
+
+[[mounts]]
+  source = "damas_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    hard_limit = 250
+    soft_limit = 200
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

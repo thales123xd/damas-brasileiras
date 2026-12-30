@@ -125,7 +125,7 @@ Criado automaticamente na primeira execução:
 
 - **Atualizações**: o `.github/workflows/launcher-release.yml` gera o instalador no GitHub Actions a cada tag `v*` e publica `DamasBrasil-Setup-<versão>.exe`, `latest.yml` e `.blockmap` em **GitHub Releases** (gratuito). O launcher instalado procura novas versões sozinho. Configure `updateFeedUrl` com `https://github.com/<usuário>/<repo>/releases/latest/download` (ou ajuste `build.publish.url` no `package.json` e rode `npm run dist`).
 - **Jogo offline 24/7**: com o servidor embutido, o launcher funciona sem internet e sem servidor externo; contas e dados ficam no próprio PC.
-- **Jogo online 24/7**: aponte `serverUrl` para um servidor Node publicado (veja **Hospedagem gratuita**). O plano free do Render dorme e tem disco efêmero; para contas permanentes online use um disco persistente ou outro serviço com volume/banco. O launcher em si não depende desse servidor para abrir, atualizar ou manter os dados locais.
+- **Jogo online 24/7**: aponte `serverUrl` para um servidor Node publicado com disco persistente (veja **Hospedagem gratuita**: Oracle Cloud Always Free ou Fly.io Free, com `deploy/install-ubuntu.sh`, `Dockerfile` e `fly.toml` prontos). O plano free do Render dorme e tem disco efêmero. O launcher em si não depende desse servidor para abrir, atualizar ou manter os dados locais.
 
 ### Login com Google — como ativar (grátis)
 
@@ -256,23 +256,73 @@ Os dados do clube ficam no mesmo `data/accounts.json` das contas (contas, sessõ
 
 ## Hospedagem gratuita
 
-O site é um único processo Node.js sem dependências e já está pronto para qualquer PaaS: escuta em `0.0.0.0:$PORT`, expõe `GET /health` e encerra com `SIGTERM`. O arquivo `render.yaml` incluído configura tudo automaticamente.
+O site é um único processo Node.js sem dependências e já está pronto para qualquer PaaS ou VPS: escuta em `0.0.0.0:$PORT`, expõe `GET /health` e encerra com `SIGTERM`. Contas e clube ficam em `ACCOUNTS_FILE` (padrão `data/accounts.json`); para produção, aponte para um volume persistente. O projeto inclui `Dockerfile`, `docker-compose.yml`, `fly.toml`, `deploy/install-ubuntu.sh` e `render.yaml`.
 
-| Opção | O que dá de graça | Pegadinha | Precisa de cartão? |
-| --- | --- | --- | --- |
-| **Render** (recomendado) | Web service com WebSocket, HTTPS e domínio `*.onrender.com`; 750 h/mês | Dorme após 15 min sem tráfego de entrada; acorda em ~1 min (salas em memória se perdem) | Não |
-| **Railway** | US$ 5/mês de uso (dá ~1 mês de um serviço pequeno), HTTPS e domínio `*.up.railway.app` | Dorme após 5–10 min sem tráfego de saída; quando o crédito acaba, o serviço para até o próximo ciclo | Não |
-| **Cloudflare Tunnel** (temporário) | Link público HTTPS na hora, direto do seu PC, sem conta | Só funciona enquanto o PC e o processo estiverem ligados | Não |
-| **GitHub Pages / Netlify / Cloudflare Pages** (estático) | Hospedagem estática gratuita e sempre no ar | **Não roda WebSocket**: só Local e CPU funcionam; o Online fica indisponível | Não |
+> **Resumo honesto:** não existe hospedagem gratuita “mágica” que eu consiga criar sozinho sem uma conta sua. As opções realmente **24/7, sem dormir e com disco persistente** em 2026 são: uma VM do **Oracle Cloud Always Free** (grátis para sempre; pede cartão só para validar identidade) ou o plano **Free do Fly.io** (US$ 5/mês de uso inclusos; pede cartão). Plataformas sem cartão (Render free, Railway trial) dormem e/ou apagam o disco. O código e os arquivos de deploy abaixo deixam qualquer uma delas a um comando de distância.
 
-### Render — passo a passo
+| Opção | 24/7 sem dormir? | Disco persistente? | Grátis? | Cartão? | Observação |
+| --- | --- | --- | --- | --- | --- |
+| **Oracle Cloud Always Free** (recomendado para produção) | Sim | Sim (200 GB) | Sim, para sempre | Só verificação | VM ARM 2 OCPU/12 GB (ou 2 VMs AMD de 1 GB); usar `deploy/install-ubuntu.sh` |
+| **Fly.io Free** | Sim (com `auto_stop_machines = "off"`) | Sim (volume, 1 GB) | US$ 5/mês de uso inclusos | Sim | `fly.toml` pronto; 256 MB + 1 GB fica ~US$ 2,34/mês, dentro do crédito |
+| **Northflank Sandbox** | Sim | Sim (volume) | Até US$ 20/mês de recursos | Sim (validação) | Alternativa PaaS com container + volume |
+| **Bot-Hosting / CoalByte e similares** | Sim (renovação periódica) | Disco pequeno (256–512 MB) | Sim | Não | Serviços de terceiros, menos conhecidos; confira limites e faça backup |
+| **Render Free** (`render.yaml`) | Não (dorme após 15 min) | Não (efêmero) | Sim | Não | Bom para testar; contas somem ao dormir/redeploy |
+| **Railway** | Não (crédito mensal) | Não no trial | US$ 5 de teste | Não | Serve para demonstração |
+| **Cloudflare Tunnel** | Só com o PC ligado | Sim (no seu PC) | Sim | Não | Link muda a cada execução; ótimo para jogar na hora |
+| **GitHub Pages / Netlify / Cloudflare Pages** | Sim | — | Sim | Não | **Não roda WebSocket**: só Local e CPU |
+
+### Oracle Cloud Always Free — 24/7 e persistente (recomendado)
+
+A Oracle mantém recursos **Always Free** sem prazo de expiração: 2 VMs AMD (1 GB de RAM) ou 1 VM ARM Ampere A1 com 2 OCPUs e 12 GB de RAM (limite reduzido em agosto de 2026), 200 GB de disco e 10 TB de tráfego. É a opção mais confiável para o servidor online ficar sempre no ar sem pagar nada.
+
+1. Crie a conta em <https://www.oracle.com/cloud/free/> (o cartão é usado só na verificação de identidade; não há cobrança dentro do limite Always Free).
+2. Em **Compute → Instances → Create instance**, escolha **Ubuntu** e uma forma *Always Free Eligible* (ex.: `VM.Standard.E2.1.Micro`, mais fácil de conseguir que a ARM). Baixe a chave SSH, deixe o IP público marcado e crie a instância.
+3. Em **Networking → VCN → Security List**, adicione regras de entrada (Ingress) TCP `80` e `443` para `0.0.0.0/0`.
+4. Conecte por SSH (`ssh -i chave.key ubuntu@IP`), clone o repositório e rode o instalador:
+   ```bash
+   git clone https://github.com/SEU_USUARIO/SEU_REPO.git damas-brasil
+   cd damas-brasil
+   sudo bash deploy/install-ubuntu.sh
+   # ou, com domínio próprio apontando para o IP:
+   # sudo bash deploy/install-ubuntu.sh damas.seudominio.com
+   ```
+5. O script instala Node.js 22, copia o jogo para `/opt/damas-brasil`, guarda os dados em `/var/lib/damas-brasil/accounts.json`, cria o serviço systemd `damas-brasil` (reinicia sozinho, inicia com a VM) e configura o **Caddy** com HTTPS automático para `https://SEU_IP.sslip.io` (ou seu domínio). Ele imprime a URL no final; teste com `curl https://SUA_URL/health`.
+6. No launcher, coloque essa URL em `serverUrl` no `config.json`.
+
+Para atualizar o servidor depois: `git pull` na pasta clonada e rode `sudo bash deploy/install-ubuntu.sh` de novo (os dados em `/var/lib/damas-brasil` não são tocados). Para o Google OAuth, edite `/etc/systemd/system/damas-brasil.service` e acrescente `Environment=GOOGLE_CLIENT_ID=...` (e `GOOGLE_CLIENT_SECRET=...`), depois `systemctl daemon-reload && systemctl restart damas-brasil`.
+
+> A Oracle pode recuperar VM Always Free considerada ociosa (CPU, rede e memória abaixo de ~20% por 7 dias). Um jogo com acessos normais não costuma cair nisso; se for usar pouco, prefira o Fly.io ou adicione um monitor de uptime gratuito (ex.: UptimeRobot) apontando para `/health`.
+
+### Fly.io — 24/7 com US$ 5/mês inclusos
+
+1. Crie a conta em <https://fly.io> (o plano Free dá US$ 1 sem cartão por 7 dias; com cartão, US$ 5 de uso todo mês). Instale a CLI: `winget install --id Fly-io.flyctl -e` (ou veja a documentação do Fly).
+2. Na pasta do projeto:
+   ```bash
+   fly auth login
+   fly launch --no-deploy --copy-config --name damas-brasil-seu-nome --region gru
+   fly volumes create damas_data --region gru --size 1
+   fly deploy
+   ```
+   O `fly.toml` já usa o `Dockerfile`, monta o volume persistente em `/data`, mantém a máquina ligada (`auto_stop_machines = "off"`) e força HTTPS.
+3. Use a URL `https://damas-brasil-seu-nome.fly.dev` em `serverUrl`. Confira o gasto em **Billing**: um Machine `shared-cpu-1x` de 256 MB + volume de 1 GB custa cerca de US$ 2,34/mês, dentro dos US$ 5. Se passar do crédito, o Fly passa a cobrar do cartão — dá para colocar um limite de gastos no painel.
+
+### Docker / outros PaaS (Northflank, Koyeb, Cloud Run, VPS)
+
+```bash
+docker compose up -d --build
+# servidor em http://127.0.0.1:3000 com volume persistente "damas-data" em /data
+```
+
+O `Dockerfile` usa `node:22-alpine` e monta `/data` como volume; em qualquer PaaS de containers, exponha a porta `3000`, configure `ACCOUNTS_FILE=/data/accounts.json` e anexe um volume persistente em `/data`. Para HTTPS na frente do container, use o proxy da própria plataforma ou o `deploy/Caddyfile` de exemplo.
+
+### Render — teste rápido (grátis, sem cartão)
 
 1. Crie uma conta em <https://render.com> (pode entrar com GitHub) e um repositório no GitHub com o conteúdo desta pasta.
 2. No painel do Render: **New → Blueprint** e selecione o repositório. O Render lê o `render.yaml` e cria o serviço `damas-brasil` no plano **free**.
    - Alternativa sem Blueprint: **New → Web Service**, runtime Node, build `npm install --omit=dev`, start `npm start`, health check `/health`.
 3. Aguarde o deploy e use a URL gerada (ex.: `https://damas-brasil.onrender.com`). É essa URL que vai no link de convite.
 
-> **Atenção às contas no Render (plano free):** o disco do Render free é efêmero — `data/accounts.json` sobrevive a reinícios comuns do processo, mas **é apagado quando o serviço dorme (15 min sem tráfego), é reimplantado ou recriado**. Para guardar contas de forma permanente em produção, monte um **Persistent Disk** no Render (pago, ex.: plano Starter) apontando para `/opt/render/project/src/data` ou aponte `ACCOUNTS_FILE` para um volume persistente. Alternativamente, troque o armazenamento em `loadAccounts`/`saveAccounts` por um banco (SQLite, Postgres etc.).
+> **Atenção às contas no Render (plano free):** o disco do Render free é efêmero — `data/accounts.json` sobrevive a reinícios comuns do processo, mas **é apagado quando o serviço dorme (15 min sem tráfego), é reimplantado ou recriado**. Para produção, use a Oracle Cloud Always Free ou o Fly.io (acima); no Render, só com Persistent Disk pago apontando para `/opt/render/project/src/data`.
 
 Sem Git instalado na máquina: instale com `winget install --id Git.Git -e`, ou envie os arquivos pelo botão **Add file → Upload files** do GitHub. O GitHub não aceita upload de pastas vazias; envie a pasta `js/`, `css/` e os arquivos da raiz.
 
@@ -350,6 +400,11 @@ damas-brasileiras/
 │   ├── assets/         # ícones do app
 │   └── scripts/make-icon.js # gera ícones PNG/ICO e a arte lateral do instalador sem dependências
 ├── build/              # recursos do instalador (icon.ico/png, installerSidebar.bmp, license.txt)
+├── deploy/             # servidor 24/7: install-ubuntu.sh (Oracle/Ubuntu), damas-brasil.service, Caddyfile
+├── Dockerfile          # imagem do servidor de jogo (HTTP + WebSocket) com volume /data
+├── docker-compose.yml  # servidor + volume persistente para VPS
+├── fly.toml            # deploy 24/7 no Fly.io Free com volume persistente
+├── render.yaml         # deploy de teste no Render (free)
 ├── .github/workflows/launcher-release.yml # build + publicação no GitHub Releases ao criar tag v*
 ├── data/               # criada em tempo de execução; guarda accounts.json (fora do Git)
 ├── dist/               # instaladores gerados por npm run dist (fora do Git)

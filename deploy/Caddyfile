@@ -1,0 +1,7 @@
+# Exemplo de proxy reverso HTTPS (Caddy) para um servidor já rodando em 127.0.0.1:3000.
+# Troque "damas.seudominio.com" pelo seu domínio (ou por "SEU_IP.sslip.io").
+# Instale o Caddy: https://caddyserver.com/docs/install
+damas.seudominio.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+}

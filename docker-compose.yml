@@ -1,0 +1,21 @@
+# Servidor de jogo 24/7 com disco persistente (para VPS, Oracle Cloud Always Free etc.).
+# Uso: docker compose up -d --build
+# Dados (contas, clube, temporadas): volume "damas-data" montado em /data.
+services:
+  damas-brasil:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      ACCOUNTS_FILE: /data/accounts.json
+      # Opcional: login com Google (veja o README)
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Opcional: atrás de proxy reverso (Caddy/Nginx) em HTTPS
+      # CLAIM_MS: "8000"
+    volumes:
+      - damas-data:/data
+
+volumes:
+  damas-data:

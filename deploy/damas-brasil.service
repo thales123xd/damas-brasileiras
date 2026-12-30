@@ -1,0 +1,23 @@
+# Unidade systemd de exemplo (o install-ubuntu.sh cria uma equivalente já ajustada).
+[Unit]
+Description=Damas Brasil (servidor de jogo online)
+After=network.target
+
+[Service]
+Type=simple
+User=damas
+Group=damas
+WorkingDirectory=/opt/damas-brasil
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=ACCOUNTS_FILE=/var/lib/damas-brasil/accounts.json
+# Opcional: Environment=GOOGLE_CLIENT_ID=...
+# Opcional: Environment=GOOGLE_CLIENT_SECRET=...
+ExecStart=/usr/bin/env node server.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
