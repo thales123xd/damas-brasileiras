@@ -1,0 +1,26 @@
+[
+  {
+    "tag": "Launcher",
+    "date": "30/12/2026",
+    "title": "Bem-vindo ao Damas Brasil Launcher",
+    "text": "Agora o jogo tem janela própria, login integrado, novidades e atualização automática. Seus dados ficam salvos na nuvem da sua conta e sobrevivem a qualquer atualização."
+  },
+  {
+    "tag": "Contas",
+    "date": "30/12/2026",
+    "title": "Novo login: apelido único ou Google",
+    "text": "Crie sua conta com apelido e senha ou entre com o Google. Cada apelido é exclusivo: se alguém já usa o nome, o cadastro não deixa repetir — nem mudando maiúsculas e minúsculas."
+  },
+  {
+    "tag": "Clube",
+    "date": "30/12/2026",
+    "title": "Ranking ELO, amigos, desafios e temporadas",
+    "text": "Suba no ranking, adicione amigos, envie desafios, entre no matchmaking e dispute torneios e temporadas mensais. Tudo dentro do jogo, com partidas online em tempo real."
+  },
+  {
+    "tag": "Jogo",
+    "date": "30/12/2026",
+    "title": "Regras oficiais e CPU em três níveis",
+    "text": "Captura obrigatória, Lei da Maioria e dama voadora como nas regras brasileiras de 64 casas. Jogue contra o computador no fácil, médio ou difícil, ou desafie outras pessoas por link."
+  }
+]

@@ -1,25 +1,35 @@
 # Damas Brasil — Damas Brasileiras Online
 
-Site completo de **damas brasileiras (64 casas)** com regras oficiais, captura obrigatória e Lei da Maioria. Feito em **HTML, CSS e JavaScript puros** (sem frameworks e sem dependências npm), com:
+Jogo completo de **damas brasileiras (64 casas)** com regras oficiais, captura obrigatória e Lei da Maioria. O site/jogo é feito em **HTML, CSS e JavaScript puros** (sem frameworks e sem dependências npm no servidor); o **Damas Brasil Launcher** empacota tudo num aplicativo de desktop instalável (Windows) com login, novidades, botão Jogar e atualização automática.
 
-- **2 jogadores no mesmo dispositivo** (partida local)
-- **Contra a CPU** em 5 níveis (Fácil, Médio, Difícil, Mestre e Treinador) e escolha de cor
+**Launcher (novo):**
+
+- Janela própria decorada (tema azul-marinho, madeira e dourado) com **login**, **novidades**, botão **JOGAR** e verificação de atualizações.
+- **Novo sistema de login**: apelido + senha **ou** “Entrar com Google” (Gmail, OAuth 2.0 + PKCE). O apelido é único: tentar criar outra conta com o mesmo nome — mesmo mudando maiúsculas/minúsculas — é bloqueado.
+- **Instalador NSIS** (“Avançar > Instalar”) com atalhos na área de trabalho e menu Iniciar, gerado por `electron-builder`.
+- **Atualização automática** via `electron-updater` (baixa a nova versão em segundo plano e oferece “Reiniciar e instalar”).
+- **Dados persistentes**: contas, sessão, configuração e backups ficam em `%APPDATA%\Damas Brasil`, fora da pasta de instalação — atualizar ou reinstalar o aplicativo **não apaga** contas, ELO, amigos nem histórico.
+- O jogo roda dentro do launcher usando o **servidor local embutido** (offline, este aparelho) ou um **servidor remoto** configurado (online entre pessoas).
+
+**Jogo e site:**
+
+- **2 jogadores no mesmo dispositivo** (partida local) e **contra a CPU** em 5 níveis (Fácil, Médio, Difícil, Mestre e Treinador) com escolha de cor
 - **Online por link de convite** (salas com código de 5 caracteres, relógio autoritativo no servidor, reconexão, proposta de empate, revanche com troca de cores e vitória por desconexão)
-- **Calculadora de lances pós-partida** (local, CPU e online): avalia cada lance e o classifica como **Genial**, **Brilhante**, **Impreciso**, **Fracasso** ou **Boa**, com resumo e melhor jogada alternativa
-- **Modo Treinador**: joga contra a CPU e mostra ao vivo a classificação de cada lance seu, como um treinador
-- **Contas de jogador** com apelido e senha, salvas pelo `server.js` (senhas com hash scrypt + sal), para mostrar o apelido nas partidas online e no PGN
-- **Clube de jogadores**: ranking global por **ELO** (começa em 1200), estatísticas e aproveitamento, histórico individual de partidas, amigos com presença online e **desafios**, **matchmaking ranqueado**, torneios eliminatórios de 4 jogadores e **temporadas mensais** com arquivo e campeão
-- Relógio (5, 10, 15, 30 min ou sem limite), sons, animações, destaques de captura, desfazer, histórico de lances e **download da partida em PGN/PDN**
+- **Calculadora de lances pós-partida** e **Modo Treinador**
+- **Contas de jogador** (apelido + senha e Google), **Clube** com ranking ELO, amigos, desafios, matchmaking, torneios e temporadas
+- Relógio, sons, animações, destaques de captura, desfazer, histórico de lances e **download da partida em PGN/PDN**
 
 ---
 
 ## Como rodar
 
-Requisitos: **Node.js 18 ou superior** (sem `npm install`, o projeto não usa dependências).
+### Site/servidor (zero dependências)
+
+Requisitos: **Node.js 18 ou superior** (para o servidor do site não é preciso `npm install`).
 
 ```bash
 npm start
-# servidor em http://localhost:3000
+# site em http://localhost:3000
 ```
 
 Ou diretamente:
@@ -28,11 +38,24 @@ Ou diretamente:
 node server.js
 ```
 
-Para os testes automatizados (motor de regras, IA e servidor online):
+### Launcher (aplicativo instalável)
+
+O launcher usa Electron (dependências de desenvolvimento) para gerar o executável. Requer **Node.js 22+** e internet na primeira instalação:
+
+```bash
+npm install          # baixa Electron, electron-builder e electron-updater
+npm run launcher     # abre o launcher em modo desenvolvimento
+npm run dist         # gera o instalador em dist/DamasBrasil-Setup-2.0.0.exe
+npm run icon         # regenera ícones e arte lateral do instalador
+```
+
+O instalador gerado fica em `dist/` (fora do Git). Ele instala por usuário em `%LOCALAPPDATA%\Programs\Damas Brasil`, cria atalhos e **não remove os dados** ao atualizar. Não há certificado de assinatura de código: o Windows SmartScreen pode mostrar um aviso na primeira execução (“Mais informações → Executar assim mesmo”).
+
+Para os testes automatizados (motor, IA, servidor, clube, login Google e utilitários do launcher):
 
 ```bash
 npm test
-# 50 testes
+# 60 testes
 ```
 
 ### Jogar sem o servidor
@@ -48,6 +71,85 @@ Abrindo `index.html` direto no navegador (ou hospedando só os arquivos estátic
 | `CLAIM_MS` | `8000` | Tempo (ms) de desconexão até o adversário poder encerrar a partida por abandono |
 | `MIN_TIME_CONTROL` | `60` | Tempo mínimo aceito (segundos) para o relógio de uma sala |
 | `ACCOUNTS_FILE` | `data/accounts.json` | Arquivo JSON onde ficam contas e sessões (senhas com hash scrypt + sal) |
+| `GOOGLE_CLIENT_ID` | vazio | Client ID de um cliente OAuth “App para computador” do Google Cloud. Sem ele o botão “Entrar com Google” fica desabilitado e o login por apelido + senha continua funcionando |
+| `GOOGLE_CLIENT_SECRET` | vazio | Opcional (clientes desktop geralmente não precisam por causa do PKCE) |
+| `GOOGLE_AUTH_URL` / `GOOGLE_TOKEN_URL` / `GOOGLE_USERINFO_URL` | URLs oficiais do Google | Podem ser trocadas para testes automatizados com um Google falso |
+
+---
+
+## Damas Brasil Launcher
+
+### O que é
+
+`launcher/main.js` abre uma janela própria do Electron (sem barra nativa, com controles personalizados) com:
+
+- **Novidades** (cartões com as últimas atualizações, embutidos em `launcher/news.json`).
+- **Entrar / Criar conta** com apelido + senha, com validação e mensagens claras. O servidor recusa apelido já existente (`409 apelido-em-uso`), comparando sem diferenciar maiúsculas/minúsculas.
+- **Entrar com Google** (Gmail): o launcher abre o navegador do sistema com OAuth 2.0 + PKCE + redirecionamento para `http://127.0.0.1:<porta livre>/oauth2callback`; o servidor troca o código pelo token do Google, lê o e-mail verificado e cria (ou reencontra) a conta. Se o apelido derivado do e-mail já estiver em uso, é acrescentado um número. Se o Google OAuth não estiver configurado, o botão fica desabilitado e o login por apelido + senha funciona normalmente.
+- **JOGAR**: valida a sessão em `GET /api/me` e abre a janela do jogo já autenticada (a conta é injetada no `localStorage` do site pelo preload antes da página carregar). Ao fechar o jogo, o launcher volta e atualiza os dados da conta.
+- **Atualizações**: verifica ao abrir (e pelo botão “Verificar atualizações”), baixa em segundo plano e mostra o botão “Reiniciar e instalar”.
+- **Rodapé**: versão, servidor em uso e botão “Pasta de dados” (abre `%APPDATA%\Damas Brasil`).
+
+### Onde ficam os dados (e por que atualizar não apaga nada)
+
+Tudo fica em `%APPDATA%\Damas Brasil\` (ou `%APPDATA%\damas-brasil\`, conforme o nome do app no Electron):
+
+| Arquivo/pasta | Conteúdo |
+| --- | --- |
+| `data\accounts.json` | Contas, sessões, clube, ELO, amigos, torneios, temporadas |
+| `data\backups\accounts-AAAA-MM-DD.json` | Backup automático diário (mantém os 7 mais recentes) |
+| `session.json` | Sessão lembrada do launcher (apelido + token) para entrar direto |
+| `config.json` | Configuração editável (veja abaixo) |
+
+O instalador/atualizador substitui apenas os arquivos do programa (em `%LOCALAPPDATA%\Programs\Damas Brasil`); a pasta de dados do usuário nunca é sobrescrita. O `deleteAppDataOnUninstall` fica `false` de propósito.
+
+### `config.json` do launcher
+
+Criado automaticamente na primeira execução:
+
+```json
+{
+  "serverUrl": "",
+  "updateFeedUrl": "",
+  "googleClientId": "",
+  "googleClientSecret": ""
+}
+```
+
+- `serverUrl`: vazio usa o servidor local embutido (`http://localhost:<porta livre>`). Preencha com a URL pública (ex.: `https://damas-brasil.exemplo.com`) para jogar online com outras pessoas; o launcher e o jogo passam a usar esse servidor.
+- `updateFeedUrl`: URL de um feed `electron-updater` genérico (ex.: `https://github.com/SEU_USUARIO/SEU_REPO/releases/latest/download`). Vazio usa o feed definido no build (`package.json → build.publish`). Também pode ser definido por `DAMAS_UPDATE_URL`.
+- `googleClientId` / `googleClientSecret`: credenciais OAuth do Google para o servidor local embutido. Para servidor remoto, configure `GOOGLE_CLIENT_ID` no próprio servidor — o launcher descobre o Client ID por `GET /api/auth/providers`.
+- Opcionais para testes: `googleAuthUrl`, `googleTokenUrl`, `googleUserinfoUrl`.
+
+### Atualização automática e custo zero
+
+- **Atualizações**: o `.github/workflows/launcher-release.yml` gera o instalador no GitHub Actions a cada tag `v*` e publica `DamasBrasil-Setup-<versão>.exe`, `latest.yml` e `.blockmap` em **GitHub Releases** (gratuito). O launcher instalado procura novas versões sozinho. Configure `updateFeedUrl` com `https://github.com/<usuário>/<repo>/releases/latest/download` (ou ajuste `build.publish.url` no `package.json` e rode `npm run dist`).
+- **Jogo offline 24/7**: com o servidor embutido, o launcher funciona sem internet e sem servidor externo; contas e dados ficam no próprio PC.
+- **Jogo online 24/7**: aponte `serverUrl` para um servidor Node publicado (veja **Hospedagem gratuita**). O plano free do Render dorme e tem disco efêmero; para contas permanentes online use um disco persistente ou outro serviço com volume/banco. O launcher em si não depende desse servidor para abrir, atualizar ou manter os dados locais.
+
+### Login com Google — como ativar (grátis)
+
+1. Acesse <https://console.cloud.google.com/> e crie um projeto (pode ser o mesmo do Firebase, plano gratuito).
+2. Em **APIs e serviços → Tela de consentimento OAuth**, escolha “Externo” e preencha nome do app, e-mail de suporte e e-mail do desenvolvedor.
+3. Em **Credenciais → Criar credenciais → ID do cliente OAuth → Aplicativo para computador**, crie o cliente e copie o **Client ID** (e o secret, se quiser).
+4. Para o servidor local do launcher: cole o ID em `googleClientId` no `config.json` (ou defina `GOOGLE_CLIENT_ID`). Para servidor remoto: defina `GOOGLE_CLIENT_ID` (e opcionalmente `GOOGLE_CLIENT_SECRET`) nas variáveis de ambiente dele.
+5. Reinicie o launcher/servidor. O botão “Entrar com Google” fica ativo e o login abre o navegador; ao concluir, a janela volta para o launcher já autenticada.
+
+### Rotas novas de autenticação
+
+| Rota | Corpo | Resposta |
+| --- | --- | --- |
+| `GET /api/auth/providers` | — | `{ ok, password: true, google: { enabled, clientId, authUrl } }` |
+| `POST /api/auth/google` | `{ "code", "codeVerifier", "redirectUri" }` | `{ ok, token, nickname, rating, created, message }` — cria conta nova com apelido derivado do e-mail (ou reutiliza a existente pelo `sub`/e-mail), com e-mail verificado obrigatório |
+
+A conta criada só com Google não tem senha e não entra por `POST /api/login`; continua entrando pelo Google. `GET /api/me` agora também devolve `email` e `googleLinked`.
+
+### Limitações do launcher
+
+- Instalador só para **Windows x64** configurado (NSIS). O código Electron é multiplataforma; para macOS/Linux seria preciso adicionar os alvos no `package.json` e assinar/notarizar.
+- Sem certificado de assinatura, o Windows pode exibir aviso do SmartScreen.
+- O “Entrar com Google” real depende de credenciais OAuth suas (passo a passo acima); os testes automatizados usam um Google falso local e cobrem todo o fluxo do servidor e a geração PKCE/URL.
+- O launcher não tem atualização delta obrigatória nem rollback automático; o `electron-updater` baixa o instalador completo da nova versão.
 
 ---
 
@@ -233,23 +335,41 @@ damas-brasileiras/
 │   ├── analysis.js     # calculadora de lances: classificação pós-partida e modo Treinador (UMD)
 │   ├── audio.js        # efeitos sonoros via Web Audio API (sem arquivos externos)
 │   └── app.js          # interface: tabuleiro, relógios, CPU, online, análise, modais, PGN
-├── server.js           # servidor HTTP estático + API de contas/clube + WebSocket (salas, fila, desafios, torneios), sem dependências
+├── server.js           # servidor HTTP estático + API de contas/clube/login Google + WebSocket, sem dependências (também embutido no launcher)
 ├── lib/
 │   └── club.js         # funções puras: ELO, estatísticas, histórico, ranking e temporadas (sem I/O)
+├── launcher/           # Damas Brasil Launcher (Electron)
+│   ├── main.js         # janela do launcher, servidor embutido, login, OAuth Google, atualização automática, persistência
+│   ├── preload.js      # API segura (contextBridge) para a tela do launcher
+│   ├── game-preload.js # injeta a conta logada no jogo antes da página carregar
+│   ├── index.html      # tela do launcher (login, novidades, Jogar, atualizações)
+│   ├── launcher.css    # visual decorado (azul-marinho, madeira, dourado)
+│   ├── launcher.js     # lógica da tela do launcher
+│   ├── oauth.js        # PKCE, URL do Google e validação de URL do servidor (puro, testável)
+│   ├── news.json       # cartões de novidades
+│   ├── assets/         # ícones do app
+│   └── scripts/make-icon.js # gera ícones PNG/ICO e a arte lateral do instalador sem dependências
+├── build/              # recursos do instalador (icon.ico/png, installerSidebar.bmp, license.txt)
+├── .github/workflows/launcher-release.yml # build + publicação no GitHub Releases ao criar tag v*
 ├── data/               # criada em tempo de execução; guarda accounts.json (fora do Git)
+├── dist/               # instaladores gerados por npm run dist (fora do Git)
 ├── tests/
 │   ├── engine.test.js   # regras, promoção, maioria, empates, PDN
 │   ├── ai.test.js       # IA devolve lances legais e respeita limites de tempo
 │   ├── analysis.test.js # calculadora de lances, classificações, PDN e modo assíncrono
 │   ├── club.test.js     # ELO, estatísticas, ranking e temporadas
+│   ├── auth.test.js     # login Google (mock), apelido único, sessão persistente, 503 sem credenciais
+│   ├── launcher-oauth.test.js # PKCE, URL OAuth, normalização de servidor
 │   └── server.test.js   # salas, lances, empates, desistência, revanche, reconexão, tempo, contas, clube
 └── package.json
 ```
 
+> O histórico do trabalho anterior (Academia Tática, perfil público e aparência do tabuleiro) foi preservado na branch local `wip-tatica-perfil-aparencia` e não faz parte desta versão do launcher.
+
 ### Protocolo online (resumo)
 
 - Endpoint WebSocket: `/ws` na mesma porta do HTTP.
-- API de contas e clube: `POST /api/register`, `POST /api/login`, `GET /api/me`, `POST /api/logout`, `GET /api/ranking`, `GET /api/seasons`, `GET /api/tournaments`, `GET /api/club/me`, `POST /api/friends/request`, `POST /api/friends/respond`, `POST /api/friends/remove`, `POST /api/tournaments/create`, `POST /api/tournaments/join`, `POST /api/tournaments/leave` (JSON; token em `Authorization: Bearer` ou no corpo).
+- API de contas e clube: `POST /api/register`, `POST /api/login`, `POST /api/auth/google`, `GET /api/auth/providers`, `GET /api/me`, `POST /api/logout`, `GET /api/ranking`, `GET /api/seasons`, `GET /api/tournaments`, `GET /api/club/me`, `POST /api/friends/request`, `POST /api/friends/respond`, `POST /api/friends/remove`, `POST /api/tournaments/create`, `POST /api/tournaments/join`, `POST /api/tournaments/leave` (JSON; token em `Authorization: Bearer` ou no corpo).
 - Cliente → servidor: `create`, `join`, `move`, `resign`, `offer-draw`, `draw-response`, `rematch`, `claim`, `leave`, `ping` (com `authToken` opcional em `create`/`join`), `auth` (token da conta), `queue-join`, `queue-leave`, `challenge-send`, `challenge-respond`, `challenge-cancel`.
 - Servidor → cliente: `room-created`, `room-state`, `start`, `state`, `presence`, `draw-offer`, `draw-offer-sent`, `draw-declined`, `draw-declined-ack`, `rematch-offer`, `rematch-waiting`, `error`, `left`, `pong`, `auth-ok`, `presence-update`, `club-update`, `friend-request`, `friend-accepted`, `friend-declined`, `challenge`, `challenge-sent`, `challenge-answered`, `challenge-declined`, `challenge-cancelled`, `challenge-expired`, `queue-state`, `tournament-update`.
 - `start`, `state` e `room-state` incluem `rated`, `origin` (`link`, `matchmaking`, `challenge` ou `tournament`), `ratings: { w, b }`, `tournamentId`/`tournamentName`; ao terminar, `state` traz `ratingChanges: { w, b }` (ou `null`) com `ratingBefore`, `ratingAfter` e `delta`.
@@ -261,6 +381,8 @@ damas-brasileiras/
 ## Limitações conhecidas
 
 - As salas online são mantidas em memória no processo Node (sem banco de dados); reiniciar o servidor perde as partidas em andamento.
-- As contas e os dados do clube (ELO, histórico, amigos, temporadas e torneios) ficam em um arquivo JSON local (`data/accounts.json`), sem banco de dados. Em hospedagens com disco efêmero (como o plano free do Render), eles se perdem quando o serviço dorme ou é reimplantado — veja a nota em **Hospedagem gratuita**. Não há recuperação de senha por e-mail (basta criar outra conta) nem espectadores. Desafios e partidas de torneio exigem que os dois jogadores estejam conectados ao site.
-- O servidor não implementa TLS nem limite de taxa de requisições por conta própria; para produção, coloque-o atrás de um proxy reverso (HTTPS) e, se necessário, de um limitador.
+- As contas e os dados do clube (ELO, histórico, amigos, temporadas e torneios) ficam em um arquivo JSON local (`data/accounts.json`), sem banco de dados. Em hospedagens com disco efêmero (como o plano free do Render), eles se perdem quando o serviço dorme ou é reimplantado — veja a nota em **Hospedagem gratuita**. No launcher, os dados ficam em `%APPDATA%\Damas Brasil\data` com backup diário e sobrevivem às atualizações. Não há recuperação de senha por e-mail (contas Google entram pelo próprio Google) nem espectadores. Desafios e partidas de torneio exigem que os dois jogadores estejam conectados ao jogo.
+- O login com Google exige um Client ID OAuth seu; sem ele, somente apelido + senha. A unicidade de apelido compara maiúsculas/minúsculas, mas não remove acentos (ex.: `Joao` e `João` são apelidos distintos).
+- O servidor não implementa TLS nem limite de taxa de requisições por conta própria; para produção, coloque-o atrás de um proxy reverso (HTTPS) e, se necessário, de um limitador. O launcher fala com o servidor local por `http://127.0.0.1` e aceita servidor remoto HTTPS no `config.json`.
+- O launcher não tem servidor de atualizações próprio: é preciso publicar os arquivos gerados (`DamasBrasil-Setup-*.exe`, `latest.yml`, `.blockmap`) no GitHub Releases ou em outro feed HTTP configurado.
 - O relógio não tem incremento por lance (tempo fixo por lado).
