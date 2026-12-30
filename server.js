@@ -13,7 +13,8 @@ const crypto = require('crypto');
 const E = require('./js/engine.js');
 const Club = require('./lib/club.js');
 
-const PORT = Number(process.env.PORT || 3000);
+// PORT (Railway/Render/Fly/Docker) ou SERVER_PORT (Bot-Hosting/HidenCloud).
+const PORT = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const ROOT = __dirname;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';

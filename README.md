@@ -43,7 +43,7 @@ Variáveis de ambiente do servidor:
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `PORT` | `3000` | Porta HTTP/WebSocket |
+| `PORT` (ou `SERVER_PORT`) | `3000` | Porta HTTP/WebSocket (aceita também `SERVER_PORT`, usado por Bot-Hosting/HidenCloud) |
 | `HOST` | `0.0.0.0` | Interface de escuta |
 | `ACCOUNTS_FILE` | `data/accounts.json` | Arquivo JSON de contas, clube, ELO, torneios e sessões |
 | `MIN_TIME_CONTROL` | `60` | Tempo mínimo (s) aceito em salas online |
