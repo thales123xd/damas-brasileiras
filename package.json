@@ -1,83 +1,15 @@
-{
+﻿{
   "name": "damas-brasil",
-  "productName": "Damas Brasil",
-  "version": "2.1.1",
-  "description": "Damas Brasil — launcher instalável com login, novidades, atualização automática e o jogo de damas brasileiras online (regras oficiais de 64 casas, clube, torneios e CPU em três níveis).",
+  "version": "3.0.0",
+  "description": "Damas Brasil — site de damas brasileiras online com regras oficiais de 64 casas, Academia Tática, clube, torneios, CPU, lições interativas, lobby público, espectadores, chat e PWA offline.",
   "private": true,
-  "main": "launcher/main.js",
   "author": "Damas Brasil",
   "license": "MIT",
   "scripts": {
     "start": "node server.js",
-    "launcher": "electron .",
-    "icon": "node launcher/scripts/make-icon.js",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder --win nsis",
     "test": "node --test tests/"
   },
   "engines": {
     "node": ">=18"
-  },
-  "dependencies": {
-    "electron-updater": "^6.8.11"
-  },
-  "devDependencies": {
-    "electron": "^45.8.3",
-    "electron-builder": "^26.18.0"
-  },
-  "build": {
-    "appId": "br.com.damasbrasil.launcher",
-    "productName": "Damas Brasil",
-    "artifactName": "DamasBrasil-Setup-${version}.${ext}",
-    "copyright": "Copyright © 2026 Damas Brasil",
-    "directories": {
-      "output": "dist",
-      "buildResources": "build"
-    },
-    "files": [
-      "index.html",
-      "css/**/*",
-      "js/**/*",
-      "lib/**/*",
-      "server.js",
-      "package.json",
-      "launcher/**/*",
-      "!launcher/scripts/**/*",
-      "!**/*.map"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "build/icon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Damas Brasil",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico",
-      "installerSidebar": "build/installerSidebar.bmp",
-      "uninstallerSidebar": "build/installerSidebar.bmp",
-      "license": "build/license.txt",
-      "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false,
-      "artifactName": "DamasBrasil-Setup-${version}.${ext}"
-    },
-    "publish": [
-      {
-        "provider": "generic",
-        "url": "https://damas-brasil-launcher.pages.dev/updates/"
-      }
-    ]
   }
 }

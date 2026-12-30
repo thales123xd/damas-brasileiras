@@ -1,0 +1,24 @@
+{
+  "name": "Damas Brasil — Damas brasileiras online",
+  "short_name": "Damas Brasil",
+  "description": "Jogue damas brasileiras online: regras oficiais de 64 casas, Academia Tática, clube, torneios, CPU, lições interativas, lobby público e chat.",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1512",
+  "theme_color": "#0b1512",
+  "categories": ["games", "board", "education"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Jogar contra a CPU", "short_name": "Jogar", "url": "/?acao=cpu", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Academia Tática", "short_name": "Tática", "url": "/?acao=tatica", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Aprender damas", "short_name": "Aprender", "url": "/?acao=aprender", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

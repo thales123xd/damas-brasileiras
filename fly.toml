@@ -7,7 +7,7 @@
 #   fly volumes create damas_data --region gru --size 1
 #   fly deploy
 #
-# Depois: https://<app>.fly.dev  -> coloque em "serverUrl" no config.json do launcher.
+# Depois: abra https://<app>.fly.dev no navegador (e instale como PWA se quiser).
 
 app = "damas-brasil"
 primary_region = "gru"

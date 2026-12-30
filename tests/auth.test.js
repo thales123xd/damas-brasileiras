@@ -145,7 +145,7 @@ test('rotas do antigo login com Google não existem mais', async function () {
   assert.equal(google.body.code, 'nao-encontrado');
 });
 
-test('API e /health liberam CORS para o app de desktop usar servidor remoto', async function () {
+test('API e /health liberam CORS para integrações e clientes externos', async function () {
   const preflight = await fetch('http://127.0.0.1:' + PORT + '/api/login', {
     method: 'OPTIONS',
     headers: { Origin: 'http://localhost:55555', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type, authorization' }

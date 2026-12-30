@@ -9,6 +9,8 @@
   const Analysis = window.DamasAnalysis;
   const Sound = window.DamasSound;
   const Tactics = window.DamasTactics;
+  const Lessons = window.DamasLessons;
+  const Progress = window.DamasProgress;
 
   // ------------------------------------------------------------------ utilidades
   const $ = function (sel, root) { return (root || document).querySelector(sel); };
@@ -26,30 +28,19 @@
   function nowPerf() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
   function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
 
-  // ------------------------------------------------------------------ app de desktop
-  // No Damas Brasil Launcher a interface sempre vem empacotada no app (servidor local),
-  // mas os dados online (contas, clube, WebSocket) podem apontar para um servidor remoto.
-  const APP_BRIDGE = (typeof window !== 'undefined' && window.damasApp) ? window.damasApp : null;
-  const APP_API_BASE = APP_BRIDGE && typeof APP_BRIDGE.apiBase === 'string'
-    ? APP_BRIDGE.apiBase.replace(/\/+$/, '')
-    : '';
-  function apiPath(path) {
-    if (!APP_API_BASE || typeof path !== 'string' || path.charAt(0) !== '/') return path;
-    return APP_API_BASE + path;
-  }
+  // ------------------------------------------------------------------ site (HTTP/HTTPS)
+  function apiPath(path) { return path; }
+  // URL do próprio site (usada para montar links de convite e o WebSocket).
   function appServerUrl() {
-    if (APP_API_BASE) {
-      try { return new URL(APP_API_BASE); } catch (e) { return null; }
-    }
     if (location.protocol === 'file:') return null;
-    return new URL(location.origin + location.pathname);
+    try { return new URL(location.origin + location.pathname); } catch (e) { return null; }
   }
 
   const CROWN_SVG = '<svg class="crown" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l-1.4-9-4.4 3.7L12 5l-3.2 7.7L4.4 9z" fill="#f0b94f" stroke="#7a4e0d" stroke-width="1.1" stroke-linejoin="round"/><rect x="3.2" y="18.6" width="17.6" height="2.4" rx="1.1" fill="#f6d88a" stroke="#7a4e0d" stroke-width="1"/></svg>';
   const LEVEL_NAMES = { easy: 'Fácil', medium: 'Médio', hard: 'Difícil', master: 'Mestre', coach: 'Treinador' };
   const CPU_TIME_LIMITS = { medium: 650, hard: 1500, coach: 850, master: 2200 };
   const CPU_MIN_DELAY = { easy: 480, medium: 420, hard: 260, coach: 420, master: 220 };
-  const TIME_LABELS = { 0: 'Sem limite', 300: '5 min', 600: '10 min', 900: '15 min', 1800: '30 min' };
+  const TIME_LABELS = { 0: 'Sem limite', 60: '1 min', 180: '3 min', 300: '5 min', 600: '10 min', 900: '15 min', 1800: '30 min' };
 
   // ------------------------------------------------------------------ preferências
   const store = {
@@ -76,7 +67,7 @@
     boardTheme: store.get('damas.boardTheme', 'classico'),
     showCoords: store.get('damas.coords', '1') !== '0'
   };
-  if ([300, 600, 900, 1800, 0].indexOf(settings.time) < 0) settings.time = 600;
+  if ([60, 180, 300, 600, 900, 1800, 0].indexOf(settings.time) < 0) settings.time = 600;
   if (!LEVEL_NAMES[settings.level]) settings.level = 'medium';
   if (settings.color !== 1 && settings.color !== -1) settings.color = 1;
   if (BOARD_THEMES.indexOf(settings.boardTheme) < 0) settings.boardTheme = 'classico';
@@ -89,6 +80,21 @@
   function saveTacticsStats(stats) {
     store.set('damas.tactics', JSON.stringify(stats));
   }
+
+  function todayKey() { return Progress.dateKey(new Date()); }
+  function loadProgress() {
+    try { return Progress.normalizeProgress(JSON.parse(store.get('damas.progress', 'null'))); }
+    catch (e) { return Progress.emptyProgress(); }
+  }
+  function saveProgress(p) { store.set('damas.progress', JSON.stringify(p)); }
+  function loadLessonProgress() {
+    try {
+      const raw = JSON.parse(store.get('damas.lessons', 'null'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+    } catch (e) { /* valor inválido */ }
+    return {};
+  }
+  function saveLessonProgress() { store.set('damas.lessons', JSON.stringify(app.lessons.completed)); }
 
   function loadStoredAccount() {
     try {
@@ -139,7 +145,14 @@
       names: { w: null, b: null }, rated: false, origin: 'link', ratings: { w: null, b: null }, ratingChanges: null,
       tournamentId: null, tournamentName: null, clubRetryTimer: null,
       reconnectAttempts: 0, pending: null, serverOffline: undefined, needsRejoin: false,
-      reconnectTimer: null, lastDiscShown: null
+      reconnectTimer: null, lastDiscShown: null,
+      spectating: false, spectators: 0, chat: [], lobby: [], lobbyRequested: false
+    },
+    progress: loadProgress(),
+    pwa: { installPrompt: null, swReady: false, offline: false },
+    lessons: {
+      lessonId: null, lesson: null, stepIndex: 0, st: null,
+      completed: loadLessonProgress(), lastLessonId: store.get('damas.lastLesson', '')
     },
     analysis: {
       token: null, running: false, result: null, error: null,
@@ -423,6 +436,377 @@
     btn.title = settings.sound ? 'Desativar sons' : 'Ativar sons';
   }
 
+  // ------------------------------------------------------------------ desempenho local, missões e conquistas
+  function formatHistoryWhen(ts) {
+    try {
+      const d = new Date(ts);
+      return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return '—'; }
+  }
+
+  function renderProgressHome() {
+    const missionEl = $('#missionList');
+    const statsEl = $('#progressStats');
+    const achEl = $('#achievementsList');
+    const histEl = $('#historyList');
+    if (!missionEl && !statsEl && !achEl && !histEl) return;
+    const progress = app.progress || Progress.emptyProgress();
+    const day = todayKey();
+    const st = progress.stats;
+
+    if (missionEl) {
+      const m = Progress.missions(progress, day);
+      const streakBadge = $('#progressStreakBadge');
+      if (streakBadge) setText(streakBadge, st.streak > 0 ? '🔥 ' + st.streak + ' dia' + (st.streak === 1 ? '' : 's') + ' seguido' + (st.streak === 1 ? '' : 's') : 'Comece hoje');
+      let html = '<div class="mission-progress"><span>Missões concluídas hoje</span><strong>' + m.done + '/' + m.total + '</strong></div>' +
+        '<div class="progress-bar"><span style="width:' + Math.round((m.done / m.total) * 100) + '%"></span></div>';
+      m.items.forEach(function (it) {
+        const pct = Math.min(100, Math.round((it.count / it.goal) * 100));
+        html += '<div class="mission-item' + (it.done ? ' done' : '') + '">' +
+          '<span class="mission-check" aria-hidden="true">' + (it.done ? '✓' : '○') + '</span>' +
+          '<div class="mission-copy"><strong>' + escapeHTML(it.title) + '</strong><small>' + escapeHTML(it.desc) + '</small>' +
+          '<div class="progress-bar small"><span style="width:' + pct + '%"></span></div></div>' +
+          '<span class="mission-count">' + Math.min(it.count, it.goal) + '/' + it.goal + '</span></div>';
+      });
+      missionEl.innerHTML = html;
+    }
+
+    if (statsEl) {
+      const decisive = st.wins + st.losses + st.draws;
+      const winRate = decisive ? Math.round((st.wins * 100) / decisive) : 0;
+      const cards = [
+        ['Partidas', st.games], ['Vitórias', st.wins], ['Derrotas', st.losses],
+        ['Empates', st.draws], ['Aproveitamento', winRate + '%'], ['Sequência atual', st.streak + ' dia' + (st.streak === 1 ? '' : 's')],
+        ['Melhor sequência', st.bestStreak + ' dia' + (st.bestStreak === 1 ? '' : 's')], ['Tática resolvida', st.tacticsSolved],
+        ['Online', st.onlineGames], ['Contra a CPU', st.cpuGames]
+      ];
+      statsEl.innerHTML = cards.map(function (c) {
+        return '<div class="stat-card"><span>' + escapeHTML(c[0]) + '</span><strong>' + escapeHTML(String(c[1])) + '</strong></div>';
+      }).join('');
+    }
+
+    if (achEl) {
+      const list = Progress.achievements(progress);
+      const unlocked = list.filter(function (a) { return a.unlocked; }).length;
+      achEl.innerHTML = '<div class="achievements-head"><h4>Conquistas locais</h4><span class="muted">' + unlocked + '/' + list.length + '</span></div>' +
+        '<div class="achievements-grid">' + list.map(function (a) {
+          return '<span class="achievement-chip' + (a.unlocked ? ' unlocked' : '') + '" title="' + escapeHTML(a.desc) + '">' +
+            (a.unlocked ? '★ ' : '☆ ') + escapeHTML(a.title) + '</span>';
+        }).join('') + '</div>';
+    }
+
+    if (histEl) {
+      const items = progress.history.slice(0, 8);
+      if (!items.length) {
+        histEl.innerHTML = '<p class="lobby-empty">Nenhuma partida concluída ainda. Jogue contra a CPU, local ou online para começar seu histórico.</p>';
+      } else {
+        histEl.innerHTML = '<ul class="history-items">' + items.map(function (h) {
+          const label = Progress.MODE_NAMES[h.mode] + (h.level ? ' · ' + (Progress.LEVEL_NAMES[h.level] || h.level) : '') + (h.opponent ? ' · ' + h.opponent : '');
+          let resLabel, resClass;
+          if (h.mode === 'local') { resLabel = 'Concluída'; resClass = 'draw'; }
+          else { resLabel = Progress.RESULT_NAMES[h.result] || h.result; resClass = h.result; }
+          return '<li class="history-item"><span class="history-mode mode-' + h.mode + '">' + escapeHTML(Progress.MODE_NAMES[h.mode]) + '</span>' +
+            '<div class="history-copy"><strong>' + escapeHTML(label) + '</strong><small>' + formatHistoryWhen(h.at) + ' · ' + h.moves + ' lance' + (h.moves === 1 ? '' : 's') + (h.rated ? ' · valendo ELO' : '') + '</small></div>' +
+            '<span class="history-result result-' + resClass + '">' + escapeHTML(resLabel) + '</span></li>';
+        }).join('') + '</ul>';
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ PWA: instalação e modo offline
+  function registerPWA() {
+    const btn = $('#installBtn');
+    const showInstall = function (show) { if (btn) btn.hidden = !show; };
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      app.pwa.installPrompt = e;
+      showInstall(true);
+    });
+    window.addEventListener('appinstalled', function () {
+      app.pwa.installPrompt = null;
+      showInstall(false);
+      toast('Damas Brasil instalado! Você já pode abrir pelo ícone e jogar offline.', 'success', 4200);
+    });
+    const swOk = 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1');
+    if (swOk) {
+      navigator.serviceWorker.register('sw.js').then(function (reg) {
+        app.pwa.swReady = true;
+        if (reg.waiting && reg.waiting.postMessage) { try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {} }
+        reg.addEventListener('updatefound', function () {
+          const sw = reg.installing;
+          if (!sw) return;
+          sw.addEventListener('statechange', function () {
+            if (sw.state === 'installed' && navigator.serviceWorker.controller) {
+              toast('Nova versão do site disponível. Recarregue para atualizar.', 'info', 5000);
+            }
+          });
+        });
+      }).catch(function () { /* PWA opcional: o jogo continua funcionando */ });
+    }
+    app.pwa.offline = !navigator.onLine;
+  }
+
+  async function installPWA() {
+    const prompt = app.pwa.installPrompt;
+    if (!prompt) return;
+    const btn = $('#installBtn');
+    try { prompt.prompt(); await prompt.userChoice; } catch (e) { /* usuário cancelou */ }
+    app.pwa.installPrompt = null;
+    if (btn) btn.hidden = true;
+  }
+
+  // ------------------------------------------------------------------ Academia de Lições (Aprender)
+  function lessonCompletedCount(lessonId) {
+    const lesson = Lessons.getLesson(lessonId);
+    if (!lesson) return 0;
+    const done = app.lessons.completed[lessonId] || {};
+    let n = 0;
+    for (let i = 0; i < lesson.steps.length; i++) if (done[i]) n += 1;
+    return n;
+  }
+
+  function lessonIsComplete(lessonId) {
+    const lesson = Lessons.getLesson(lessonId);
+    return !!lesson && lessonCompletedCount(lessonId) >= lesson.steps.length;
+  }
+
+  function openLearn(lessonId) {
+    if (app.screen === 'game') { requestExitGame(); return; }
+    Sound.init();
+    showScreen('learn');
+    if (window.scrollTo) window.scrollTo(0, 0);
+    const firstIncomplete = Lessons.LESSONS.find(function (l) { return !lessonIsComplete(l.id); });
+    const target = lessonId || app.lessons.lastLesson || (firstIncomplete ? firstIncomplete.id : Lessons.LESSONS[0].id);
+    startLesson(Lessons.getLesson(target) ? target : Lessons.LESSONS[0].id);
+  }
+
+  function startLesson(lessonId) {
+    const lesson = Lessons.getLesson(lessonId);
+    if (!lesson) return;
+    const done = app.lessons.completed[lesson.id] || {};
+    let stepIndex = 0;
+    for (let i = 0; i < lesson.steps.length; i++) { if (!done[i]) { stepIndex = i; break; } if (i === lesson.steps.length - 1) stepIndex = 0; }
+    app.lessons.lessonId = lesson.id;
+    app.lessons.lesson = lesson;
+    app.lessons.stepIndex = stepIndex;
+    app.lessons.lastLessonId = lesson.id;
+    store.set('damas.lastLesson', lesson.id);
+    loadLessonStep();
+    renderLearn();
+  }
+
+  function loadLessonStep() {
+    const lesson = app.lessons.lesson;
+    if (!lesson) { app.lessons.st = null; return; }
+    const step = lesson.steps[app.lessons.stepIndex];
+    const board = Lessons.parseBoard(step.board);
+    const legal = board ? E.generateMoves(board, step.turn) : [];
+    const movesByFrom = new Map();
+    legal.forEach(function (m) {
+      if (!movesByFrom.has(m.from)) movesByFrom.set(m.from, []);
+      movesByFrom.get(m.from).push(m);
+    });
+    const solutionPaths = (step.solutions || []).map(function (key) { return Lessons.solutionKeyToPath(key, E.parseSquare); });
+    app.lessons.st = {
+      board: board, legal: legal, movesByFrom: movesByFrom, turn: step.turn === -1 ? -1 : 1,
+      solutionPaths: solutionPaths, selected: null, prefix: [], status: 'idle', feedback: '',
+      hintShown: false, revealed: false, solvedPath: null, wrongAttempts: 0
+    };
+  }
+
+  function lessonStepSolved(st) {
+    if (!st) return false;
+    if (st.status === 'solved') return true;
+    const done = app.lessons.completed[app.lessons.lessonId] || {};
+    if (done[app.lessons.stepIndex]) { st.status = 'solved'; st.solvedPath = st.solutionPaths[0] || []; return true; }
+    return false;
+  }
+
+  function markLessonStepDone() {
+    const id = app.lessons.lessonId;
+    if (!id) return;
+    if (!app.lessons.completed[id]) app.lessons.completed[id] = {};
+    app.lessons.completed[id][app.lessons.stepIndex] = true;
+    saveLessonProgress();
+  }
+
+  function handleLessonClick(idx) {
+    const st = app.lessons.st;
+    if (!st || !st.board || st.status === 'solved' || st.revealed) return 'ignored';
+    const piece = st.board[idx];
+    const own = piece !== 0 && E.sign(piece) === st.turn;
+    if (st.selected != null) {
+      const prefix = st.prefix;
+      const candidates = (st.movesByFrom.get(st.selected) || []).filter(function (m) { return prefixMatchesPath(m.path, prefix); });
+      const nextCands = candidates.filter(function (m) { return m.path.length > prefix.length && m.path[prefix.length] === idx; });
+      if (nextCands.length) {
+        st.prefix = prefix.concat(idx);
+        st.feedback = '';
+        const terminal = nextCands.find(function (m) { return m.path.length === st.prefix.length; });
+        if (terminal) {
+          const paths = st.solutionPaths || [];
+          const ok = paths.some(function (p) { return pathsEqual(terminal.path, p); });
+          st.selected = null; st.prefix = [];
+          if (ok) {
+            st.status = 'solved'; st.solvedPath = terminal.path.slice(); st.feedback = '';
+            markLessonStepDone();
+            return 'solved';
+          }
+          st.wrongAttempts = (st.wrongAttempts || 0) + 1;
+          st.feedback = 'Esse lance é legal, mas não é a solução desta lição. Tente de novo!';
+          return 'wrong';
+        }
+        return 'progress';
+      }
+      if (idx === st.selected && prefix.length === 1) { st.selected = null; st.prefix = []; return 'deselect'; }
+      if (own && prefix.length === 1 && (st.movesByFrom.get(idx) || []).length) {
+        st.selected = idx; st.prefix = [idx]; st.feedback = ''; return 'select';
+      }
+      if (idx === st.selected) return 'ignored';
+      return 'invalid';
+    }
+    if (own) {
+      const moves = st.movesByFrom.get(idx) || [];
+      if (moves.length) { st.selected = idx; st.prefix = [idx]; st.feedback = ''; return 'select'; }
+      return 'no-moves';
+    }
+    return 'ignored';
+  }
+
+  function lessonBoardHtml(st) {
+    if (!st || !st.board) return '';
+    const persp = st.turn === -1 ? -1 : 1;
+    const solvedView = st.status === 'solved' || st.revealed;
+    const candidatesMap = new Map();
+    if (!solvedView && st.selected != null) {
+      (st.movesByFrom.get(st.selected) || []).forEach(function (m) {
+        if (!prefixMatchesPath(m.path, st.prefix) || m.path.length <= st.prefix.length) return;
+        const t = m.path[st.prefix.length];
+        const prev = candidatesMap.get(t);
+        if (prev === undefined || (m.isCapture && !prev)) candidatesMap.set(t, !!m.isCapture);
+      });
+    }
+    const pathPos = new Map();
+    const solvedPath = st.solvedPath || (st.solutionPaths && st.solutionPaths[0]) || [];
+    if (solvedView) solvedPath.forEach(function (sq, i) { pathPos.set(sq, i); });
+    const cells = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const r = persp === 1 ? 7 - row : row;
+        const f = persp === 1 ? col : 7 - col;
+        const idx = r * 8 + f;
+        const dark = ((r + f) & 1) === 0;
+        let cls = 'sq' + (dark ? ' dark' : '');
+        if (solvedView) {
+          if (pathPos.has(idx)) cls += pathPos.get(idx) === 0 ? ' selected-from' : ' path-step';
+        } else {
+          if (st.selected === idx) cls += ' selected-from';
+          if (st.prefix.indexOf(idx) > 0) cls += ' path-step';
+          if (candidatesMap.has(idx)) {
+            cls += ' target playable';
+            if (candidatesMap.get(idx)) cls += ' capture-target';
+          } else if (st.selected == null && st.movesByFrom.has(idx)) {
+            cls += ' playable';
+          }
+        }
+        let inner = '';
+        if (row === 7) inner += '<span class="coord coord-file">' + E.FILES[f] + '</span>';
+        if (col === 0) inner += '<span class="coord coord-rank">' + String(r + 1) + '</span>';
+        const piece = st.board[idx];
+        if (piece !== 0) {
+          let pcls = pieceClassList(piece, ['puzzle-piece']);
+          if (!solvedView && st.selected === idx) pcls += ' selected';
+          inner += '<div class="' + pcls + '"><div class="piece-disc">' + CROWN_SVG + '</div></div>';
+        }
+        cells.push('<button type="button" class="' + cls + '" data-idx="' + idx + '" role="gridcell" aria-label="' + E.squareName(idx) + '">' + inner + '</button>');
+      }
+    }
+    return '<div class="board puzzle-board learn-board" id="learnBoard" role="grid" aria-label="Tabuleiro da lição">' + cells.join('') + '</div>';
+  }
+
+  function renderLearn() {
+    const content = $('#learnContent'), chip = $('#learnProgressChip');
+    if (!content) return;
+    const totalDone = Lessons.LESSONS.reduce(function (sum, l) { return sum + lessonCompletedCount(l.id); }, 0);
+    if (chip) {
+      chip.innerHTML = '<span class="tactics-stat"><strong>' + totalDone + '/' + Lessons.totalSteps() + '</strong><small>passos concluídos</small></span>' +
+        '<span class="tactics-stat"><strong>' + Lessons.LESSONS.filter(function (l) { return lessonIsComplete(l.id); }).length + '/' + Lessons.LESSONS.length + '</strong><small>lições completas</small></span>';
+    }
+    const lesson = app.lessons.lesson;
+    let side = '<aside class="learn-side" aria-label="Lições"><h3>Lições</h3><div class="learn-lesson-list">';
+    Lessons.LESSONS.forEach(function (l) {
+      const n = lessonCompletedCount(l.id), total = l.steps.length, done = n >= total;
+      const active = lesson && lesson.id === l.id;
+      side += '<button type="button" class="learn-lesson-btn' + (active ? ' active' : '') + (done ? ' done' : '') + '" data-action="learn-start" data-lesson="' + l.id + '">' +
+        '<span class="learn-lesson-icon" aria-hidden="true">' + l.icon + '</span>' +
+        '<span class="learn-lesson-meta"><strong>' + escapeHTML(l.title) + '</strong><small>' + escapeHTML(l.level) + ' · ' + n + '/' + total + ' passos' + (done ? ' ✓' : '') + '</small></span></button>';
+    });
+    side += '</div><p class="learn-side-note">Seu avanço nas lições fica salvo neste navegador, mesmo sem conta.</p></aside>';
+
+    let main = '<div class="learn-main">';
+    if (!lesson) {
+      main += '<div class="panel learn-empty"><h2>Escolha uma lição para começar</h2><p>As lições ensinam as regras na prática, com tabuleiro interativo e correção imediata.</p></div>';
+    } else {
+      const step = lesson.steps[app.lessons.stepIndex];
+      const st = app.lessons.st;
+      if (st) lessonStepSolved(st);
+      const idx = app.lessons.stepIndex;
+      const total = lesson.steps.length;
+      const solved = st && st.status === 'solved';
+      const done = app.lessons.completed[lesson.id] || {};
+      let dots = '';
+      for (let i = 0; i < total; i++) {
+        let cls = 'learn-step-dot' + (i === idx ? ' active' : '') + (done[i] ? ' done' : '');
+        dots += '<button type="button" class="' + cls + '" data-action="learn-step" data-step="' + i + '" title="Passo ' + (i + 1) + '" aria-label="Ir para o passo ' + (i + 1) + '">' + (done[i] ? '✓' : (i + 1)) + '</button>';
+      }
+      let body = '';
+      if (solved) {
+        body = '<div class="learn-feedback success"><strong>' + (st.revealed ? 'Solução mostrada.' : 'Muito bem!') + '</strong> ' + escapeHTML(step.success || '') + '</div>' +
+          '<p class="learn-explain">' + escapeHTML(step.explain || '') + '</p>';
+      } else if (st && st.feedback) {
+        body = '<div class="learn-feedback error">' + escapeHTML(st.feedback) + '</div>';
+      } else if (st && st.hintShown) {
+        body = '<div class="learn-feedback hint"><strong>Dica:</strong> ' + escapeHTML(step.hint || '') + '</div>';
+      } else {
+        body = '<p class="learn-step-text">' + escapeHTML(step.text || 'Encontre o melhor lance para as ' + (step.turn === -1 ? 'pretas' : 'brancas') + '.') + '</p>';
+      }
+      const isLast = idx >= total - 1;
+      const completedLesson = lessonIsComplete(lesson.id);
+      const nextLesson = Lessons.LESSONS[Lessons.LESSONS.findIndex(function (l) { return l.id === lesson.id; }) + 1];
+      let actions = '<button type="button" class="btn ghost sm" data-action="learn-hint"' + (solved ? ' disabled' : '') + '>Dica</button>' +
+        '<button type="button" class="btn ghost sm" data-action="learn-reveal"' + (solved ? ' disabled' : '') + '>Ver solução</button>' +
+        '<button type="button" class="btn ghost sm" data-action="learn-reset">Reiniciar passo</button>';
+      if (solved) {
+        if (!isLast) actions += '<button type="button" class="btn primary sm" data-action="learn-next">Próximo passo →</button>';
+        else if (nextLesson) actions += '<button type="button" class="btn primary sm" data-action="learn-start" data-lesson="' + nextLesson.id + '">Próxima lição →</button>';
+        else actions += '<button type="button" class="btn primary sm" data-action="learn-start" data-lesson="' + Lessons.LESSONS[0].id + '">Revisar lições</button>';
+      }
+      if (completedLesson && !solved) actions += '<span class="learn-done-tag">✓ Lição já concluída — revise à vontade</span>';
+      main += '<article class="panel learn-card">' +
+        '<div class="learn-card-head"><div><span class="eyebrow">' + escapeHTML(lesson.icon + ' ' + lesson.level) + '</span><h2>' + escapeHTML(lesson.title) + '</h2><p class="learn-subtitle">' + escapeHTML(lesson.subtitle) + '</p></div>' +
+        '<div class="learn-steps" aria-label="Passos da lição">' + dots + '</div></div>' +
+        '<p class="learn-intro">' + escapeHTML(lesson.intro) + '</p>' +
+        '<div class="learn-step-label">Passo ' + (idx + 1) + ' de ' + total + '</div>' +
+        '<div class="learn-board-wrap">' + lessonBoardHtml(st) + '</div>' +
+        body +
+        '<div class="learn-actions">' + actions + '</div>' +
+        '</article>';
+    }
+    main += '</div>';
+    content.innerHTML = '<div class="learn-layout">' + side + main + '</div>';
+  }
+
+  function onLearnSquareClick(idx) {
+    if (app.screen !== 'learn' || !app.lessons.st) return;
+    const res = handleLessonClick(idx);
+    if (res === 'select' || res === 'deselect') Sound.play('select');
+    else if (res === 'progress') Sound.play('move');
+    else if (res === 'invalid' || res === 'no-moves') Sound.play('illegal');
+    else if (res === 'wrong') Sound.play('illegal');
+    else if (res === 'solved') { Sound.play('win'); toast('Lição concluída neste passo!', 'success', 2400); }
+    renderLearn();
+  }
+
   function bindHomeEvents() {
     const on = function (sel, evt, fn) { const el = $(sel); if (el) el.addEventListener(evt, fn); };
 
@@ -447,12 +831,45 @@
       else openTactics();
     });
     on('#btnOpenTactics', 'click', function () { openTactics(); });
+    on('#navLearn', 'click', function () { openLearn(); });
+    on('#heroLearn', 'click', function () { openLearn(); });
+    on('#installBtn', 'click', function () { installPWA(); });
+    on('#btnResetProgress', 'click', function () {
+      showConfirm({
+        eyebrow: 'Progresso local', title: 'Zerar desempenho, missões e conquistas?',
+        text: 'Partidas, ofensiva, missões e conquistas locais serão apagados. As lições e as contas online não são afetadas.',
+        confirmLabel: 'Zerar progresso', cancelLabel: 'Cancelar', danger: true,
+        onConfirm: function () {
+          app.progress = Progress.emptyProgress();
+          saveProgress(app.progress);
+          renderProgressHome();
+          toast('Progresso local zerado.', 'info');
+        }
+      });
+    });
     const homeScreen = $('#homeScreen');
     if (homeScreen) homeScreen.addEventListener('click', function (e) {
       const clubLink = e.target.closest('[data-open-club]');
       if (clubLink) { openClub(clubLink.getAttribute('data-open-club') || 'ranking'); }
     });
     on('#btnMatchmaking', 'click', startMatchmaking);
+    on('#btnRefreshLobby', 'click', function () { requestLobby(true); });
+    const lobbyList = $('#lobbyList');
+    if (lobbyList) lobbyList.addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-lobby-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-lobby-action');
+      const code = btn.getAttribute('data-code') || '';
+      if (action === 'join') joinOnlineRoom(code);
+      else if (action === 'spectate') spectateRoom(code);
+    });
+    const learnContent = $('#learnContent');
+    if (learnContent) learnContent.addEventListener('click', function (e) {
+      const actEl = e.target.closest('[data-action]');
+      if (actEl) { handleAction(actEl.getAttribute('data-action'), actEl); return; }
+      const sq = e.target.closest('.puzzle-board .sq[data-idx]');
+      if (sq) onLearnSquareClick(Number(sq.getAttribute('data-idx')));
+    });
 
     const clubChip = $('#clubProfileChip');
     if (clubChip) clubChip.addEventListener('click', function (e) {
@@ -586,6 +1003,7 @@
     if (app.mode === 'local') return true;
     if (app.mode === 'cpu') return turn === app.cpu.humanColor && !app.cpu.thinking;
     if (app.mode === 'online') {
+      if (app.online.spectating) return false;
       return turn === app.online.myColor && !app.online.movePending &&
         !!app.online.ws && app.online.ws.readyState === 1;
     }
@@ -1097,6 +1515,7 @@
 
   function endSoundFor(result) {
     if (!result || result.winner === 0) return 'draw';
+    if (app.mode === 'online' && app.online.spectating) return 'notify';
     if (app.mode === 'local') return 'win';
     const mine = app.mode === 'cpu' ? app.cpu.humanColor : app.online.myColor;
     return result.winner === mine ? 'win' : 'lose';
@@ -1115,7 +1534,37 @@
       if (app.modal) return;
       showResultModal();
     }, 700);
+    recordFinishedProgress(next);
     startPostGameAnalysis(next);
+  }
+
+  // Registra a partida concluída no desempenho local, missões diárias e histórico.
+  function recordFinishedProgress(next) {
+    if (!next || !next.result) return;
+    if (app.mode === 'online' && app.online.spectating) return;
+    if (app.mode !== 'local' && app.mode !== 'cpu' && app.mode !== 'online') return;
+    const r = next.result;
+    let result = 'draw';
+    let level = null;
+    let opponent = '';
+    if (app.mode === 'local') {
+      result = r.winner === 0 ? 'draw' : 'win';
+      opponent = 'Brancas x Pretas';
+    } else if (app.mode === 'cpu') {
+      level = app.cpu.level;
+      result = r.winner === 0 ? 'draw' : (r.winner === app.cpu.humanColor ? 'win' : 'loss');
+      opponent = 'CPU ' + (LEVEL_NAMES[level] || '');
+    } else if (app.mode === 'online') {
+      result = r.winner === 0 ? 'draw' : (r.winner === app.online.myColor ? 'win' : 'loss');
+      opponent = onlineName(-app.online.myColor) || 'Adversário';
+    }
+    app.progress = Progress.recordGame(app.progress, {
+      mode: app.mode, result: result, level: level, opponent: opponent,
+      moves: next.moves ? next.moves.length : 0, rated: app.mode === 'online' && !!app.online.rated,
+      at: Date.now(), dateKey: todayKey()
+    });
+    saveProgress(app.progress);
+    renderProgressHome();
   }
 
   // ------------------------------------------------------------------ calculadora de lances e modo Treinador
@@ -1434,16 +1883,20 @@
   function showScreen(name) {
     if (name !== 'tactics' && app.tactics && app.tactics.rush && app.tactics.rush.active) abortRush();
     app.screen = name;
-    const home = $('#homeScreen'), game = $('#gameScreen'), club = $('#clubScreen'), tactics = $('#tacticsScreen');
+    const home = $('#homeScreen'), game = $('#gameScreen'), club = $('#clubScreen'), tactics = $('#tacticsScreen'), learn = $('#learnScreen');
     if (home) home.hidden = name !== 'home';
     if (game) game.hidden = name !== 'game';
     if (club) club.hidden = name !== 'club';
     if (tactics) tactics.hidden = name !== 'tactics';
-    const navHome = $('#navHome'), navClub = $('#navClub'), navRules = $('#navRules'), navTactics = $('#navTactics');
+    if (learn) learn.hidden = name !== 'learn';
+    const navHome = $('#navHome'), navClub = $('#navClub'), navRules = $('#navRules'), navTactics = $('#navTactics'), navLearn = $('#navLearn');
     if (navHome) navHome.classList.toggle('active', name === 'home');
     if (navClub) navClub.classList.toggle('active', name === 'club');
     if (navTactics) navTactics.classList.toggle('active', name === 'tactics');
+    if (navLearn) navLearn.classList.toggle('active', name === 'learn');
     if (navRules) navRules.classList.remove('active');
+    if (name === 'home') { renderProgressHome(); requestLobby(false); }
+    if (name !== 'game') updateChatVisibility();
   }
 
   function resetGameView(perspective) {
@@ -1577,10 +2030,13 @@
       }
     } else if (app.mode === 'online') {
       const nick = onlineName(color);
-      const mine = color === app.online.myColor;
+      const mine = !app.online.spectating && color === app.online.myColor;
       if (mine) {
         name = nick || 'Você';
         if (nick) tag = '<span class="player-tag you">Você</span>';
+      } else if (app.online.spectating) {
+        name = nick || (color === 1 ? 'Brancas' : 'Pretas');
+        if (app.online.connectedMap && app.online.connectedMap[colorToKey(color)] === false) tag = '<span class="player-tag">offline</span>';
       } else {
         name = nick || 'Adversário';
         if (app.online.connectedMap && app.online.connectedMap[colorToKey(color)] === false) tag = '<span class="player-tag">offline</span>';
@@ -1649,7 +2105,9 @@
     if (badge) {
       let label = 'Partida local';
       if (app.mode === 'cpu') label = 'Contra a CPU · ' + LEVEL_NAMES[app.cpu.level];
-      else if (app.mode === 'online') {
+      else if (app.mode === 'online' && app.online.spectating) {
+        label = 'Assistindo · Sala ' + (app.online.roomCode || '');
+      } else if (app.mode === 'online') {
         const originLabels = { link: 'Online por link', matchmaking: 'Online · Ranqueada', challenge: 'Online · Desafio', tournament: 'Online · Torneio' };
         label = originLabels[app.online.origin] || 'Online por link';
         if (app.online.rated) label += ' (ELO)';
@@ -1691,7 +2149,10 @@
     let title;
     if (app.mode === 'local') title = 'Vez das ' + (turn === 1 ? 'brancas' : 'pretas');
     else if (app.mode === 'cpu') title = turn === app.cpu.humanColor ? 'Sua vez' : 'CPU pensando…';
-    else {
+    else if (app.online.spectating) {
+      const who = onlineName(turn);
+      title = 'Assistindo · vez das ' + (turn === 1 ? 'brancas' : 'pretas') + (who ? ' (' + who + ')' : '');
+    } else {
       const oppNick = onlineName(-app.online.myColor);
       title = turn === app.online.myColor ? 'Sua vez' : (oppNick ? 'Vez de ' + oppNick : 'Vez do adversário');
     }
@@ -1703,6 +2164,8 @@
       else text = 'Peça selecionada. Escolha a casa de destino.';
     } else if (app.mode === 'cpu' && turn !== app.cpu.humanColor) {
       text = 'A CPU está calculando o melhor lance.';
+    } else if (app.mode === 'online' && app.online.spectating) {
+      text = 'Você está assistindo à partida em tempo real. Use o chat para comentar.';
     } else if (app.mode === 'online' && turn !== app.online.myColor) {
       text = 'Aguarde o lance do adversário.';
     } else if (app.mode === 'online' && app.online.movePending) {
@@ -1731,7 +2194,11 @@
       }
     }
 
-    if (app.mode === 'online') {
+    if (app.mode === 'online' && app.online.spectating) {
+      const watching = (app.online.names.w || 'Brancas') + ' x ' + (app.online.names.b || 'Pretas');
+      html += '<div class="status-callout info spectator-callout"><span class="callout-icon" aria-hidden="true">👁</span><span><strong>Espectador</strong> · ' + escapeHTML(watching) +
+        (app.online.spectators > 1 ? ' · ' + app.online.spectators + ' assistindo' : '') + '</span></div>';
+    } else if (app.mode === 'online') {
       const disc = opponentDisconnectedInfo();
       const offer = app.online.drawOffer;
       const myKey = colorToKey(app.online.myColor);
@@ -1786,6 +2253,20 @@
           actionButton('go-home', 'Menu', 'ghost sm') +
           '</div><p class="action-note">Baixe a partida em PGN (PDN, GameType 26) ou veja a calculadora de lances.</p>';
       }
+    } else if (app.mode === 'online' && app.online.spectating) {
+      const on = app.online;
+      if (g.status === 'playing') {
+        html = '<div class="actions-grid">' +
+          actionButton('leave-room', 'Sair da sala', 'ghost sm span-2') +
+          actionButton('download-pgn', 'Baixar PGN', 'ghost sm span-2') +
+          '</div><p class="action-note">Modo espectador · Sala <strong>' + escapeHTML(on.roomCode || '') + '</strong>. Você não pode mover peças nem propor empate.</p>';
+      } else {
+        html = '<div class="actions-grid">' +
+          actionButton('open-analysis', escapeHTML(analysisButtonLabel()), 'ghost sm span-2') +
+          actionButton('download-pgn', 'Baixar PGN', 'ghost sm') +
+          actionButton('leave-room', 'Sair da sala', 'ghost sm') +
+          '</div><p class="action-note">Partida encerrada. Veja a calculadora de lances ou baixe o PGN.</p>';
+      }
     } else if (app.mode === 'online') {
       const on = app.online;
       const myKey = colorToKey(on.myColor);
@@ -1833,13 +2314,32 @@
     if (!g || !g.result) return '';
     const r = g.result;
     if (r.winner === 0) return 'Empate';
-    if (app.mode === 'local') return r.winner === 1 ? 'Brancas venceram' : 'Pretas venceram';
+    if (app.mode === 'local' || (app.mode === 'online' && app.online.spectating)) return r.winner === 1 ? 'Brancas venceram' : 'Pretas venceram';
     return r.winner === myColorForResult() ? 'Você venceu!' : 'Não foi dessa vez';
   }
 
   function resultModalHtml() {
     const g = app.game, r = g.result || { winner: 0, reason: '' };
     let again = '';
+    let third;
+    if (app.mode === 'online' && app.online.spectating) {
+      // espectador não pede revanche: só baixa PGN, analisa ou sai da sala
+      again = '<button class="btn primary" type="button" data-action="open-analysis">' + escapeHTML(analysisButtonLabel()) + '</button>' +
+        '<button class="btn ghost" type="button" data-action="download-pgn">Baixar PGN</button>' +
+        '<button class="btn ghost" type="button" data-action="leave-room" data-autofocus>Sair da sala</button>';
+      third = '';
+      let eloLineSpec = '';
+      if (app.online.rated && app.online.ratings) {
+        const rw = app.online.ratings.w, rb = app.online.ratings.b;
+        if (rw || rb) eloLineSpec = '<div class="result-elo"><span>ELO</span><strong>Brancas ' + (rw || '—') + ' · Pretas ' + (rb || '—') + '</strong></div>';
+      }
+      return '<div class="modal-head">' +
+          '<div><span class="eyebrow">Partida encerrada · ' + E.resultString(r) + '</span><h2>' + escapeHTML(resultTitle()) + '</h2></div>' +
+          '<button class="icon-close" type="button" data-modal-close aria-label="Fechar resultado">×</button>' +
+        '</div>' +
+        '<p class="modal-lead">' + escapeHTML(E.terminationLabel(r)) + '.</p>' + eloLineSpec +
+        '<div class="modal-actions">' + again + '</div>';
+    }
     if (app.mode === 'online') {
       const on = app.online;
       if (on.tournamentId) again = '<div class="result-tourney-note">Partida de torneio — o resultado vale para a chave.</div>';
@@ -1850,9 +2350,11 @@
       again = '<button class="btn primary" type="button" data-action="new-game" data-autofocus>' +
         (app.mode === 'local' ? 'Jogar novamente' : 'Revanche contra a CPU') + '</button>';
     }
-    const third = app.mode === 'online'
-      ? '<button class="btn ghost" type="button" data-action="leave-room">Sair da sala</button>'
-      : '<button class="btn ghost" type="button" data-action="go-home">Menu</button>';
+    if (third === undefined) {
+      third = app.mode === 'online'
+        ? '<button class="btn ghost" type="button" data-action="leave-room">Sair da sala</button>'
+        : '<button class="btn ghost" type="button" data-action="go-home">Menu</button>';
+    }
     let eloLine = '';
     if (app.mode === 'online' && app.online.rated && app.online.ratingChanges) {
       const myKey = colorToKey(app.online.myColor);
@@ -1898,12 +2400,17 @@
       if (app.cpu.humanColor === 1) { white = humanLabel; black = 'CPU (' + levelName + ')'; }
       else { white = 'CPU (' + levelName + ')'; black = humanLabel; }
     } else if (app.mode === 'online') {
-      event = 'Damas Brasil — Online (sala ' + (app.online.roomCode || '') + ')';
+      event = 'Damas Brasil — ' + (app.online.spectating ? 'Espectador' : 'Online') + ' (sala ' + (app.online.roomCode || '') + ')';
       round = String(app.online.round || 1);
-      const me = onlineName(app.online.myColor) || 'Você';
-      const opp = onlineName(-app.online.myColor) || 'Adversário';
-      white = app.online.myColor === 1 ? me : opp;
-      black = app.online.myColor === -1 ? me : opp;
+      if (app.online.spectating) {
+        white = onlineName(1) || 'Brancas';
+        black = onlineName(-1) || 'Pretas';
+      } else {
+        const me = onlineName(app.online.myColor) || 'Você';
+        const opp = onlineName(-app.online.myColor) || 'Adversário';
+        white = app.online.myColor === 1 ? me : opp;
+        black = app.online.myColor === -1 ? me : opp;
+      }
     }
     return { event: event, site: 'Damas Brasil', round: round, white: white, black: black, timeControl: timeControl };
   }
@@ -2202,6 +2709,7 @@
           ensureClubSocket();
           if (app.screen === 'club') refreshClubData(true);
         }
+        if (app.screen === 'home' && !app.online.roomCode && !app.online.spectating) requestLobby(false);
       } else fail();
     }).catch(function () { clearTimeout(timer); fail(); });
   }
@@ -2267,6 +2775,12 @@
       if (app.mode === 'online') exitToHome();
       return;
     }
+    if (on.spectating) {
+      resetOnlineClientState(false);
+      toast('Conexão com a sala encerrada.', 'error', 3200);
+      if (app.mode === 'online') exitToHome();
+      return;
+    }
     if (!on.roomCode || !on.token || on.status === 'idle') {
       if (app.account.token && accountServerAvailable() && !on.clubRetryTimer) {
         on.clubRetryTimer = setTimeout(function () {
@@ -2315,8 +2829,149 @@
     on.rated = false; on.origin = 'link'; on.ratings = { w: null, b: null }; on.ratingChanges = null;
     on.tournamentId = null; on.tournamentName = null;
     on.lastDiscShown = null; on.rematchVotes = { w: false, b: false };
+    on.spectating = false; on.spectators = 0; on.chat = [];
     clearOnlineSession();
     setOnlineButtons(null);
+    updateChatVisibility();
+  }
+
+  // ------------------------------------------------------------------ lobby público, espectadores e chat
+  function requestLobby(force) {
+    const on = app.online;
+    if (on.serverOffline || location.protocol === 'file:') { renderLobby(); return; }
+    if (wsSend({ type: 'lobby' })) { on.lobbyRequested = true; return; }
+    if (on.spectating || on.roomCode) return;
+    wsConnect().then(function () {
+      if (wsSend({ type: 'lobby' })) on.lobbyRequested = true;
+    }).catch(function () { renderLobby(); });
+  }
+
+  function renderLobby() {
+    const list = $('#lobbyList');
+    if (!list || app.online.roomCode) return;
+    if (app.online.serverOffline) {
+      list.innerHTML = '<p class="lobby-empty">Servidor offline — o lobby público fica indisponível.</p>';
+      return;
+    }
+    const rooms = Array.isArray(app.online.lobby) ? app.online.lobby : [];
+    if (!rooms.length) {
+      list.innerHTML = '<p class="lobby-empty">Nenhuma sala pública aberta agora. Crie uma sala ou entre com um código.</p>';
+      return;
+    }
+    list.innerHTML = rooms.map(function (r) {
+      const names = (r.host || 'Anônimo') + (r.guest ? ' x ' + r.guest : '');
+      const statusLabel = r.status === 'waiting' ? 'Aguardando adversário' : 'Em andamento';
+      const spect = r.spectators ? ' · ' + r.spectators + ' assistindo' : '';
+      const actions = (r.status === 'waiting'
+        ? '<button class="btn primary sm" type="button" data-lobby-action="join" data-code="' + escapeHTML(r.code) + '">Entrar</button>'
+        : '<button class="btn outline sm" type="button" data-lobby-action="spectate" data-code="' + escapeHTML(r.code) + '">Assistir</button>');
+      return '<div class="lobby-room">' +
+        '<div class="lobby-room-code">' + escapeHTML(r.code) + '</div>' +
+        '<div class="lobby-room-meta"><strong>' + escapeHTML(names) + '</strong>' +
+        '<small>' + statusLabel + ' · ' + escapeHTML(formatTimeControl(r.timeControl)) + (r.rated ? ' · valendo ELO' : '') + spect + '</small></div>' +
+        actions + '</div>';
+    }).join('');
+  }
+
+  function spectateRoom(code) {
+    const on = app.online;
+    if (on.pending) return;
+    code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    if (code.length !== 5) { toast('Código inválido. Use os 5 caracteres da sala.', 'error'); Sound.play('illegal'); return; }
+    Sound.init();
+    if (on.serverOffline) { toast('Servidor online indisponível. Rode "npm start" na pasta do projeto para assistir.', 'error', 4200); return; }
+    if (on.roomCode || on.spectating) resetOnlineClientState(true);
+    on.pending = 'spectate'; setOnlineButtons({ join: true });
+    wsConnect().then(function (ws) {
+      ws.send(JSON.stringify({ type: 'spectate', code: code, authToken: app.account.token || undefined }));
+    }).catch(function () {
+      if (on.pending === 'spectate') {
+        on.pending = null; setOnlineButtons(null);
+        on.serverOffline = true;
+        markOnlineStatus('offline', 'Servidor offline — rode "npm start" para assistir');
+        toast('Não foi possível conectar ao servidor online.', 'error');
+      }
+    });
+  }
+
+  function onLobby(msg) {
+    app.online.lobby = Array.isArray(msg.rooms) ? msg.rooms : [];
+    app.online.lobbyRequested = false;
+    renderLobby();
+  }
+
+  function onSpectating(msg) {
+    const on = app.online;
+    on.pending = null; setOnlineButtons(null);
+    if (app.queue.queued || app.queue.joining) resetQueueState();
+    on.spectating = true; on.myColor = 0; on.token = null;
+    on.roomCode = msg.code; on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
+    on.names = msg.names || { w: null, b: null };
+    on.rated = !!msg.rated; on.origin = msg.origin || 'link'; on.ratings = msg.ratings || { w: null, b: null };
+    on.public = msg.public !== false; on.spectators = Number(msg.spectators) || 0;
+    on.tournamentId = null; on.tournamentName = null; on.ratingChanges = null;
+    on.status = msg.status === 'finished' ? 'finished' : 'playing';
+    on.clocks = msg.clocks || null; on.drawOffer = null; on.movePending = false;
+    on.rematchRequested = false; on.rematchOpponentRequested = false;
+    on.connectedMap = msg.connected || { w: true, b: true }; on.opponentDisconnectedAt = null;
+    on.chat = Array.isArray(msg.chat) ? msg.chat.slice() : [];
+    on.lastDiscShown = null; on.rematchVotes = msg.rematchVotes || { w: false, b: false };
+    clearOnlineSession();
+    closeModal(false);
+    startOnlineGame(msg.state, { notice: 'Você está assistindo à sala ' + msg.code + '.', spectator: true });
+    if (app.game && app.game.status === 'finished') { app.finishedKey = null; handleGameFinished(app.game); }
+  }
+
+  function chatEntryHtml(c) {
+    const isSpec = !!c.spectator;
+    const isSystem = c.system === true;
+    const cls = 'chat-msg' + (isSystem ? ' system' : '') + (c.color === 'w' ? ' from-white' : c.color === 'b' ? ' from-black' : ' from-spec');
+    const who = isSystem ? '' : '<strong>' + escapeHTML(c.from || 'Visitante') + (isSpec ? ' (espectador)' : '') + '</strong>: ';
+    let when = '';
+    try { when = new Date(c.at || Date.now()).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); } catch (e) {}
+    return '<div class="' + cls + '">' + who + '<span>' + escapeHTML(c.text || '') + '</span><time>' + escapeHTML(when) + '</time></div>';
+  }
+
+  function renderChat() {
+    const box = $('#chatMessages');
+    if (!box) return;
+    const chat = Array.isArray(app.online.chat) ? app.online.chat : [];
+    if (!chat.length) {
+      box.innerHTML = '<p class="chat-empty">Sem mensagens. Diga um oi para a sala!</p>';
+      return;
+    }
+    box.innerHTML = chat.slice(-60).map(chatEntryHtml).join('');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function updateChatVisibility() {
+    const panel = $('#chatPanel');
+    if (!panel) return;
+    const show = app.screen === 'game' && app.mode === 'online' && !!app.online.roomCode && (app.online.status !== 'waiting');
+    panel.hidden = !show;
+    const tag = $('#chatSpectatorTag');
+    if (tag) {
+      if (app.online.spectating) tag.textContent = 'Modo espectador' + (app.online.spectators ? ' · ' + app.online.spectators : '');
+      else tag.textContent = '';
+    }
+    if (show) renderChat();
+  }
+
+  function sendChat(text) {
+    const on = app.online;
+    const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!clean) return;
+    if (!on.roomCode && !on.spectating) { toast('Entre em uma sala para conversar.', 'info'); return; }
+    if (!wsSend({ type: 'chat', text: clean })) { toast('Sem conexão com o servidor.', 'error'); return; }
+  }
+
+  function onChatMessage(msg) {
+    const on = app.online;
+    if (!on.roomCode) return;
+    const entry = { from: msg.from, color: msg.color, spectator: !!msg.spectator, text: msg.text, at: msg.at };
+    on.chat.push(entry);
+    if (on.chat.length > 60) on.chat.shift();
+    if (app.screen === 'game') renderChat();
   }
 
   function opponentDisconnectedInfo() {
@@ -2337,8 +2992,10 @@
     Sound.init(); Sound.play('select');
     if (on.serverOffline) { toast('Servidor online indisponível. Rode "npm start" na pasta do projeto para jogar online.', 'error', 4200); return; }
     on.pending = 'create'; setOnlineButtons({ create: true });
+    const pub = $('#publicRoomToggle');
+    const isPublic = pub ? !!pub.checked : true;
     wsConnect().then(function (ws) {
-      ws.send(JSON.stringify({ type: 'create', timeControl: settings.time, authToken: app.account.token || undefined }));
+      ws.send(JSON.stringify({ type: 'create', timeControl: settings.time, public: isPublic, authToken: app.account.token || undefined }));
     }).catch(function () {
       if (on.pending === 'create') {
         on.pending = null; setOnlineButtons(null);
@@ -2408,6 +3065,7 @@
 
   function confirmLeaveOnline() {
     if (app.mode !== 'online') { exitToHome(); return; }
+    if (app.online.spectating) { leaveOnlineToHome('Você deixou de assistir à sala.'); return; }
     if (!app.game || app.game.status !== 'playing') { leaveOnlineToHome('Você saiu da sala.'); return; }
     showConfirm({
       eyebrow: 'Sair da sala', title: 'Abandonar a partida online?',
@@ -2430,7 +3088,7 @@
     app.mode = 'online';
     app.undoStack = []; app.clock = null;
     resetResultTracking();
-    resetGameView(app.online.myColor);
+    resetGameView(app.online.spectating ? 1 : app.online.myColor);
     app.online.movePending = false;
     app.online.lastDiscShown = null;
     app.game = E.cloneState(state);
@@ -2439,6 +3097,7 @@
     initGameBoard();
     renderStatus(); renderPlayers(); renderMoves(); renderActions(); renderBoardHighlights();
     updateClocksTick();
+    updateChatVisibility();
     window.scrollTo(0, 0);
     if (o.notice) { toast(o.notice, 'info', 3600); Sound.play('notify'); }
   }
@@ -2453,7 +3112,9 @@
     on.status = 'waiting'; on.round = 0; on.movePending = false; on.drawOffer = null;
     on.rematchRequested = false; on.rematchOpponentRequested = false;
     on.connectedMap = { w: true, b: true }; on.opponentDisconnectedAt = null;
+    on.spectating = false; on.spectators = 0; on.chat = []; on.public = msg.public !== false;
     saveOnlineSession();
+    requestLobby(false);
     if (!msg.reconnected) { Sound.play('notify'); toast('Sala criada! Compartilhe o link com seu adversário.', 'success', 3600); }
     showWaitingModal();
   }
@@ -2464,9 +3125,30 @@
     if (app.queue.queued || app.queue.joining) resetQueueState();
     app.club.challenges = [];
     app.club.sentChallenge = null;
+    // o mesmo evento 'start' também chega para espectadores (msg.spectating)
+    if (msg.spectating) {
+      on.pending = null; setOnlineButtons(null);
+      on.spectating = true; on.myColor = 0; on.token = null;
+      on.roomCode = msg.code; on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
+      on.names = msg.names || { w: null, b: null };
+      on.rated = !!msg.rated; on.origin = msg.origin || 'link'; on.ratings = msg.ratings || { w: null, b: null };
+      on.public = msg.public !== false; on.spectators = Number(msg.spectators) || 0;
+      on.tournamentId = msg.tournamentId || null; on.tournamentName = msg.tournamentName || null;
+      on.ratingChanges = null; on.status = 'playing'; on.clocks = msg.clocks || null;
+      on.movePending = false; on.drawOffer = null; on.rematchRequested = false; on.rematchOpponentRequested = false;
+      on.connectedMap = msg.connected || { w: true, b: true }; on.opponentDisconnectedAt = null;
+      if (Array.isArray(msg.chat)) on.chat = msg.chat.slice();
+      closeModal(false);
+      startOnlineGame(msg.state, { notice: 'Nova partida iniciada na sala ' + msg.code + '.' });
+      return;
+    }
     const wasRematch = !!msg.rematch;
     on.roomCode = msg.code; on.token = msg.token;
     on.myColor = keyToColor(msg.yourColor);
+    on.spectating = false;
+    if (Array.isArray(msg.chat)) on.chat = msg.chat.slice();
+    on.spectators = Number(msg.spectators) || 0;
+    on.public = msg.public !== false;
     on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
     if (msg.names) on.names = msg.names;
     else if (msg.yourColor === 'w') on.names = { w: on.names.w || null, b: on.names.b || null };
@@ -2486,10 +3168,13 @@
     const on = app.online;
     on.pending = null; setOnlineButtons(null);
     on.roomCode = msg.code; on.token = msg.token;
+    on.spectating = false;
     on.myColor = keyToColor(msg.yourColor);
     on.timeControl = msg.timeControl || 0; on.round = msg.round || 1;
     on.names = msg.names || { w: null, b: null };
     on.rated = !!msg.rated; on.origin = msg.origin || 'link'; on.ratings = msg.ratings || { w: null, b: null };
+    on.public = msg.public !== false; on.spectators = Number(msg.spectators) || 0;
+    if (Array.isArray(msg.chat)) on.chat = msg.chat.slice();
     on.tournamentId = msg.tournamentId || null; on.tournamentName = msg.tournamentName || null;
     on.ratingChanges = msg.ratingChanges || null;
     on.status = msg.status === 'finished' ? 'finished' : 'playing';
@@ -2519,9 +3204,12 @@
     if (msg.tournamentId !== undefined) on.tournamentId = msg.tournamentId || null;
     if (msg.tournamentName !== undefined) on.tournamentName = msg.tournamentName || null;
     if (msg.ratingChanges) on.ratingChanges = msg.ratingChanges;
+    if (msg.spectators !== undefined) on.spectators = Number(msg.spectators) || 0;
+    if (msg.public !== undefined) on.public = msg.public !== false;
     on.drawOffer = msg.drawOffer || null;
     on.movePending = false;
     if (msg.state && msg.state.status !== 'playing') on.status = 'finished';
+    if (on.spectating) updateChatVisibility();
     clearHint();
     const next = E.cloneState(msg.state);
     const prev = app.game;
@@ -2545,6 +3233,11 @@
     on.connectedMap = msg.connected || on.connectedMap;
     if (msg.names) on.names = msg.names;
     if (msg.rematchVotes) on.rematchVotes = msg.rematchVotes;
+    if (msg.spectators !== undefined) on.spectators = Number(msg.spectators) || 0;
+    if (on.spectating) {
+      if (app.screen === 'game') { renderPlayers(); renderStatus(); renderActions(); updateChatVisibility(); }
+      return;
+    }
     const myKey = colorToKey(on.myColor), oppKey = opponentKeyOf(myKey);
     const wasOpp = prev[oppKey] !== false, nowOpp = on.connectedMap[oppKey] !== false;
     if (wasOpp && !nowOpp) {
@@ -2607,6 +3300,9 @@
       case 'start': onRoomStart(msg); break;
       case 'state': onServerState(msg); break;
       case 'presence': onPresence(msg); break;
+      case 'lobby': onLobby(msg); break;
+      case 'spectating': onSpectating(msg); break;
+      case 'chat': onChatMessage(msg); break;
       case 'draw-offer':
         on.drawOffer = { from: msg.from };
         toast('O adversário propõe empate.', 'info', 3600); Sound.play('notify');
@@ -2690,6 +3386,7 @@
   // ------------------------------------------------------------------ online: ações do jogador
   function sendOnlineMove(move) {
     const on = app.online;
+    if (on.spectating) return;
     if (on.movePending) return;
     if (!on.ws || on.ws.readyState !== 1) { toast('Sem conexão com o servidor. Aguarde a reconexão.', 'error'); Sound.play('illegal'); return; }
     on.movePending = true;
@@ -2701,6 +3398,7 @@
 
   function commitMove(move) {
     if (!app.game || app.game.status !== 'playing') return;
+    if (app.mode === 'online' && app.online.spectating) return;
     if (app.mode === 'online') { sendOnlineMove(move); return; }
     if (app.mode === 'cpu' && app.game.turn !== app.cpu.humanColor) return;
     if (!canControlTurn(app.game.turn)) return;
@@ -2723,7 +3421,7 @@
 
   function offerDrawOnline() {
     const on = app.online;
-    if (app.mode !== 'online' || !app.game || app.game.status !== 'playing') return;
+    if (app.mode !== 'online' || on.spectating || !app.game || app.game.status !== 'playing') return;
     if (on.drawOffer) { toast('Já existe uma proposta de empate em aberto.', 'info'); return; }
     if (!wsSend({ type: 'offer-draw' })) { toast('Sem conexão com o servidor.', 'error'); return; }
     on.drawOffer = { from: colorToKey(on.myColor) };
@@ -2740,7 +3438,7 @@
 
   function requestRematchOnline() {
     const on = app.online;
-    if (app.mode !== 'online' || !app.game || app.game.status !== 'finished') return;
+    if (app.mode !== 'online' || on.spectating || !app.game || app.game.status !== 'finished') return;
     if (on.rematchRequested) return;
     if (!wsSend({ type: 'rematch' })) { toast('Sem conexão com o servidor.', 'error'); return; }
     if (on.rematchOpponentRequested) { /* o servidor responderá com start */ }
@@ -3988,6 +4686,11 @@
     const res = Tactics.applyDailySolve(app.tactics.localStats, d.dateKey, card.key);
     app.tactics.localStats = res.stats;
     saveTacticsStats(app.tactics.localStats);
+    if (res.newlySolved || res.firstCompletion) {
+      app.progress = Progress.recordTacticsSolve(app.progress, todayKey());
+      saveProgress(app.progress);
+      renderProgressHome();
+    }
     app.tactics.rankingNeedsRefresh = true;
     app.tactics.ranking = null;
     Sound.play('win');
@@ -4219,6 +4922,7 @@
 
   // ------------------------------------------------------------------ ações
   function askResign() {
+    if (app.mode === 'online' && app.online.spectating) return;
     if (!app.game || app.game.status !== 'playing') return;
     if (app.mode === 'local') {
       openModal(
@@ -4276,7 +4980,11 @@
         } else { closeModal(false); run(); }
         break;
       }
-      case 'go-home': closeModal(false); exitToHome(); break;
+      case 'go-home':
+        closeModal(false);
+        if (app.mode === 'online' && app.online.spectating) resetOnlineClientState(true);
+        exitToHome();
+        break;
       case 'open-analysis': openAnalysisModal(); break;
       case 'reanalyze':
         if (app.game && app.game.status === 'finished') {
@@ -4433,6 +5141,47 @@
       case 'tactics-goto-rush': setTacticsTab('rush'); break;
       case 'tactics-goto-ranking': setTacticsTab('ranking'); break;
       case 'tactics-refresh-ranking': loadTacticsRanking(); break;
+      case 'learn-start': {
+        const id = el.dataset.lesson || app.lessons.lastLessonId || Lessons.LESSONS[0].id;
+        Sound.init(); Sound.play('select');
+        if (app.screen !== 'learn') showScreen('learn');
+        startLesson(id);
+        if (window.scrollTo) window.scrollTo(0, 0);
+        break;
+      }
+      case 'learn-hint': {
+        const st = app.lessons.st;
+        if (st && st.status !== 'solved' && !st.revealed) { st.hintShown = true; Sound.init(); Sound.play('select'); renderLearn(); }
+        break;
+      }
+      case 'learn-reveal': {
+        const st = app.lessons.st;
+        if (st && st.status !== 'solved' && !st.revealed) {
+          st.revealed = true; st.status = 'solved'; st.selected = null; st.prefix = []; st.feedback = '';
+          st.solvedPath = (st.solutionPaths && st.solutionPaths[0]) ? st.solutionPaths[0].slice() : [];
+          Sound.play('select'); renderLearn();
+        }
+        break;
+      }
+      case 'learn-reset': {
+        if (app.lessons.lesson) { loadLessonStep(); renderLearn(); }
+        break;
+      }
+      case 'learn-next': {
+        const lesson = app.lessons.lesson;
+        if (lesson && app.lessons.stepIndex < lesson.steps.length - 1) {
+          app.lessons.stepIndex += 1; loadLessonStep(); renderLearn();
+        }
+        break;
+      }
+      case 'learn-step': {
+        const lesson = app.lessons.lesson;
+        const i = Number(el.dataset.step);
+        if (lesson && Number.isInteger(i) && i >= 0 && i < lesson.steps.length) {
+          app.lessons.stepIndex = i; loadLessonStep(); renderLearn();
+        }
+        break;
+      }
       case 'appearance-theme': {
         const theme = el.getAttribute('data-theme') || '';
         if (BOARD_THEMES.indexOf(theme) >= 0) { Sound.init(); Sound.play('select'); setBoardTheme(theme); }
@@ -4502,6 +5251,14 @@
     on('#btnRulesGame', 'click', showRulesModal);
     on('#btnDownloadPgnTop', 'click', downloadPdn);
     on('#btnAppearanceGame', 'click', openAppearanceModal);
+    on('#chatForm', 'submit', function (e) {
+      e.preventDefault();
+      const input = $('#chatInput');
+      if (!input) return;
+      sendChat(input.value);
+      input.value = '';
+      input.focus();
+    });
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
@@ -4542,6 +5299,17 @@
     return false;
   }
 
+  function handleStartAction() {
+    let acao = '';
+    try { acao = new URLSearchParams(location.search).get('acao') || ''; } catch (e) { acao = ''; }
+    if (!acao) return false;
+    if (acao === 'cpu') { startCpuGame(); return true; }
+    if (acao === 'local') { startLocalGame(); return true; }
+    if (acao === 'tatica' || acao === 'tactics') { openTactics(); return true; }
+    if (acao === 'aprender' || acao === 'learn') { openLearn(); return true; }
+    return false;
+  }
+
   function init() {
     Sound.setEnabled(settings.sound);
     updateSoundUI();
@@ -4551,10 +5319,12 @@
     buildHeroBoard();
     bindHomeEvents();
     bindGameEvents();
+    renderProgressHome();
+    registerPWA();
     checkServerAvailability();
     restoreAccountSession();
     updateQueueUI();
-    handleAutoJoin();
+    if (!handleAutoJoin()) handleStartAction();
 
     // relógios e avisos dependentes de tempo
     setInterval(function () {

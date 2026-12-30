@@ -4,11 +4,12 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-# Só o necessário para o site/jogo e o servidor. O launcher Electron não entra aqui.
-COPY index.html server.js package.json ./
+# Só o necessário para o site (inclui os arquivos do PWA offline).
+COPY index.html server.js package.json manifest.webmanifest sw.js offline.html ./
 COPY css ./css
 COPY js ./js
 COPY lib ./lib
+COPY icons ./icons
 
 # Contas, sessões e clube ficam neste arquivo. Monte um volume persistente em /data
 # (docker-compose.yml e fly.toml já fazem isso).

@@ -75,7 +75,7 @@ function loadAccounts() {
   Club.ensureAccountsData(accounts);
 }
 
-// Troca o arquivo de contas em tempo real (usado pelo launcher ao escolher outra pasta/SSD).
+// Troca o arquivo de contas em tempo real (usado nos testes e ao apontar para outra pasta/SSD).
 function setAccountsFile(file) {
   if (!file || typeof file !== 'string') return false;
   ACCOUNTS_FILE = path.resolve(file);
@@ -775,13 +775,18 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon'
 };
 const STATIC_FILES = new Set([
-  '/index.html', '/css/styles.css', '/js/engine.js', '/js/ai.js',
-  '/js/ai-worker.js', '/js/analysis.js', '/js/audio.js', '/js/tactics.js', '/js/app.js'
+  '/index.html', '/offline.html', '/manifest.webmanifest', '/sw.js',
+  '/css/styles.css', '/js/engine.js', '/js/ai.js',
+  '/js/ai-worker.js', '/js/analysis.js', '/js/audio.js', '/js/tactics.js',
+  '/js/lessons.js', '/js/progress.js', '/js/app.js',
+  '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/favicon-32.png'
 ]);
 
 const server = http.createServer(function (req, res) {
@@ -1076,9 +1081,11 @@ function roomPublicMeta(room) {
   return {
     rated: isRatedRoom(room),
     origin: room.origin || 'link',
+    public: room.public !== false,
     ratings: ratingsMap(room),
     tournamentId: room.tournamentId || null,
-    tournamentName: room.tournamentName || null
+    tournamentName: room.tournamentName || null,
+    spectators: spectatorCount(room)
   };
 }
 function sendError(conn, code, message) {
@@ -1087,6 +1094,25 @@ function sendError(conn, code, message) {
 function sendToPlayer(room, key, obj) {
   const p = room.players[key];
   if (p && p.socket && p.connected) p.socket.sendJSON(obj);
+}
+function sendToSpectators(room, obj) {
+  if (!room.spectators || !room.spectators.size) return;
+  for (const spec of room.spectators) {
+    if (!spec || spec.closed) continue;
+    try { spec.sendJSON(obj); } catch (e) { /* conexão encerrando */ }
+  }
+}
+function spectatorCount(room) {
+  return room && room.spectators ? room.spectators.size : 0;
+}
+function leaveSpectating(conn) {
+  if (!conn || !conn.spectatingCode) return;
+  const room = rooms.get(conn.spectatingCode);
+  conn.spectatingCode = null;
+  if (!room) return;
+  if (room.spectators) room.spectators.delete(conn);
+  room.lastActivity = Date.now();
+  broadcastPresence(room);
 }
 
 function createPlayer(account) {
@@ -1111,6 +1137,7 @@ function bindPlayer(room, key, conn) {
 function sendStart(room, extra) {
   const now = Date.now();
   room.clocks.serverNow = now;
+  const extras = extra || {};
   ['w', 'b'].forEach(function (key) {
     const p = room.players[key];
     if (!p || !p.socket || !p.connected) return;
@@ -1125,9 +1152,23 @@ function sendStart(room, extra) {
       clocks: clocksSnapshot(room, now),
       connected: connectedMap(room),
       names: namesMap(room),
+      chat: room.chat || [],
       drawOffer: null
-    }, roomPublicMeta(room), extra || {}));
+    }, roomPublicMeta(room), extras));
   });
+  // quem está assistindo também recebe o início (ex.: revanche)
+  sendToSpectators(room, Object.assign({
+    type: 'start',
+    spectating: true,
+    code: room.code,
+    timeControl: room.timeControl,
+    round: room.round,
+    state: room.game,
+    clocks: clocksSnapshot(room, now),
+    connected: connectedMap(room),
+    names: namesMap(room),
+    drawOffer: null
+  }, roomPublicMeta(room), extras));
 }
 
 function broadcastState(room, extra) {
@@ -1144,11 +1185,13 @@ function broadcastState(room, extra) {
   ['w', 'b'].forEach(function (key) {
     sendToPlayer(room, key, Object.assign({ yourColor: key }, payload));
   });
+  sendToSpectators(room, Object.assign({}, payload, { spectating: true }));
 }
 
 function broadcastPresence(room) {
-  const payload = { type: 'presence', connected: connectedMap(room), names: namesMap(room), roomStatus: room.status, rematchVotes: rematchVotes(room) };
+  const payload = { type: 'presence', connected: connectedMap(room), names: namesMap(room), roomStatus: room.status, rematchVotes: rematchVotes(room), spectators: spectatorCount(room) };
   ['w', 'b'].forEach(function (key) { sendToPlayer(room, key, Object.assign({ yourColor: key }, payload)); });
+  sendToSpectators(room, Object.assign({}, payload, { spectating: true }));
 }
 
 function rematchVotes(room) {
@@ -1240,6 +1283,9 @@ function createDirectRoom(connA, keyA, connB, keyB, opts) {
     clocks: makeClocks(timeControl * 1000),
     drawOffer: null,
     origin: o.origin || 'link',
+    public: false,
+    spectators: new Set(),
+    chat: [],
     recorded: false,
     tournamentId: o.tournamentId || null,
     tournamentMatchId: o.tournamentMatchId || null,
@@ -1458,6 +1504,9 @@ function onMessage(conn, text) {
     switch (msg.type) {
       case 'create': return handleCreate(conn, msg);
       case 'join': return handleJoin(conn, msg);
+      case 'lobby': return handleLobby(conn);
+      case 'spectate': return handleSpectate(conn, msg);
+      case 'chat': return handleChat(conn, msg);
       case 'move': return handleMove(conn, msg);
       case 'resign': return handleResign(conn);
       case 'offer-draw': return handleOfferDraw(conn);
@@ -1480,6 +1529,7 @@ function onMessage(conn, text) {
 }
 
 function leaveCurrentRoom(conn, silent) {
+  leaveSpectating(conn);
   if (!conn.roomCode) return;
   const room = rooms.get(conn.roomCode);
   const key = conn.colorKey;
@@ -1514,8 +1564,10 @@ function handleAuth(conn, msg) {
 
 function handleCreate(conn, msg) {
   if (conn.roomCode) leaveCurrentRoom(conn, false);
+  leaveSpectating(conn);
   removeFromQueueByConn(conn);
   const timeControl = normalizeTimeControl(msg.timeControl);
+  const isPublic = msg.public !== false;
   const acc = accountFromConnOrMsg(conn, msg);
   const account = acc ? acc.nickname : null;
   const code = makeCode();
@@ -1532,6 +1584,9 @@ function handleCreate(conn, msg) {
     clocks: makeClocks(timeControl * 1000),
     drawOffer: null,
     origin: 'link',
+    public: isPublic,
+    spectators: new Set(),
+    chat: [],
     recorded: false
   };
   rooms.set(code, room);
@@ -1542,6 +1597,7 @@ function handleCreate(conn, msg) {
     yourColor: 'w',
     token: room.players.w.token,
     timeControl: timeControl,
+    public: isPublic,
     clocks: clocksSnapshot(room),
     names: namesMap(room)
   });
@@ -1581,6 +1637,7 @@ function resumePlayer(conn, room, key, now) {
       clocks: clocksSnapshot(room, now),
       connected: connectedMap(room),
       names: namesMap(room),
+      chat: room.chat || [],
       drawOffer: room.drawOffer,
       rematchVotes: rematchVotes(room)
     });
@@ -1588,10 +1645,107 @@ function resumePlayer(conn, room, key, now) {
   broadcastPresence(room);
 }
 
+// ------------------------------------------------------------------ lobby público, espectadores e chat
+function publicRoomEntry(room) {
+  const names = namesMap(room);
+  return {
+    code: room.code,
+    status: room.status,
+    timeControl: room.timeControl,
+    createdAt: room.createdAt,
+    host: names.w,
+    guest: names.b,
+    rated: isRatedRoom(room),
+    spectators: spectatorCount(room),
+    connected: connectedMap(room)
+  };
+}
+
+function handleLobby(conn) {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (room.public === false) continue;
+    if (room.status !== 'waiting' && room.status !== 'playing') continue;
+    if (room.status === 'waiting' && (!room.players.w || !room.players.w.connected)) continue;
+    list.push(publicRoomEntry(room));
+  }
+  list.sort(function (a, b) {
+    if (a.status !== b.status) return a.status === 'waiting' ? -1 : 1;
+    return b.createdAt - a.createdAt;
+  });
+  conn.sendJSON({ type: 'lobby', rooms: list.slice(0, 40), now: Date.now() });
+}
+
+function handleSpectate(conn, msg) {
+  const code = normalizeCode(msg.code);
+  const room = rooms.get(code);
+  if (!room) return sendError(conn, 'sala-nao-encontrada', 'Sala não encontrada ou já encerrada.');
+  if (conn.roomCode) leaveCurrentRoom(conn, false);
+  removeFromQueueByConn(conn);
+  leaveSpectating(conn);
+  if (!room.spectators) room.spectators = new Set();
+  room.spectators.add(conn);
+  conn.spectatingCode = code;
+  room.lastActivity = Date.now();
+  const now = Date.now();
+  room.clocks.serverNow = now;
+  conn.sendJSON(Object.assign({
+    type: 'spectating',
+    spectating: true,
+    code: room.code,
+    status: room.status,
+    timeControl: room.timeControl,
+    baseMs: room.baseMs,
+    round: room.round,
+    state: room.game,
+    clocks: clocksSnapshot(room, now),
+    connected: connectedMap(room),
+    names: namesMap(room),
+    drawOffer: room.drawOffer,
+    chat: room.chat || [],
+    rematchVotes: rematchVotes(room)
+  }, roomPublicMeta(room)));
+  broadcastPresence(room);
+}
+
+function handleChat(conn, msg) {
+  let room = null, from = null, color = null, isSpectator = false;
+  if (conn.roomCode) {
+    const r = rooms.get(conn.roomCode);
+    const p = r && r.players && r.players[conn.colorKey];
+    if (p && p.socket === conn) {
+      room = r; from = p.account || 'Visitante'; color = conn.colorKey;
+    }
+  }
+  if (!room && conn.spectatingCode) {
+    const r = rooms.get(conn.spectatingCode);
+    if (r && r.spectators && r.spectators.has(conn)) {
+      room = r; color = 'spec'; isSpectator = true;
+      const acc = conn.accountKey ? userByKey(conn.accountKey) : null;
+      from = acc ? acc.nickname : 'Espectador';
+    }
+  }
+  if (!room) return sendError(conn, 'sem-sala', 'Você não está em uma sala.');
+  const now = Date.now();
+  if (conn.lastChatAt && now - conn.lastChatAt < 400) return;
+  const text = String(msg.text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!text) return;
+  conn.lastChatAt = now;
+  const entry = { from: from, color: color, spectator: isSpectator, text: text, at: now };
+  if (!room.chat) room.chat = [];
+  room.chat.push(entry);
+  if (room.chat.length > 60) room.chat.splice(0, room.chat.length - 60);
+  room.lastActivity = now;
+  const payload = { type: 'chat', from: from, color: color, spectator: isSpectator, text: text, at: now };
+  ['w', 'b'].forEach(function (key) { sendToPlayer(room, key, payload); });
+  sendToSpectators(room, payload);
+}
+
 function handleJoin(conn, msg) {
   const code = normalizeCode(msg.code);
   const room = rooms.get(code);
   if (!room) return sendError(conn, 'sala-nao-encontrada', 'Sala não encontrada. Confira o código ou crie uma nova sala.');
+  leaveSpectating(conn);
   const now = Date.now();
   const token = typeof msg.token === 'string' ? msg.token : null;
   const acc = accountFromConnOrMsg(conn, msg);
@@ -1961,11 +2115,20 @@ setInterval(function () {
   // limpeza de salas antigas ou abandonadas
   const now = Date.now();
   for (const [code, room] of rooms) {
-    const anyConnected = ['w', 'b'].some(function (k) { return room.players[k] && room.players[k].connected; });
+    // Espectadores contam como presença: uma partida assistida não é abandonada.
+    if (room.spectators) {
+      for (const spec of Array.from(room.spectators)) { if (!spec || spec.closed) room.spectators.delete(spec); }
+    }
+    const anyConnected = ['w', 'b'].some(function (k) { return room.players[k] && room.players[k].connected; }) || spectatorCount(room) > 0;
     const staleNoPlayers = !anyConnected && now - room.lastActivity > ROOM_TTL_MS;
     const waitingAbandoned = room.status === 'waiting' && !anyConnected && now - room.createdAt > 2 * 60 * 1000;
     const bothGone = !anyConnected && now - room.lastActivity > 3 * 60 * 1000;
     if (staleNoPlayers || waitingAbandoned || bothGone) {
+      if (room.spectators) {
+        for (const spec of room.spectators) {
+          if (spec) { spec.spectatingCode = null; sendError(spec, 'sem-sala', 'A sala que você assistia foi encerrada.'); }
+        }
+      }
       rooms.delete(code);
     }
   }
@@ -1985,7 +2148,7 @@ function startHeartbeat() {
   if (heartbeatTimer.unref) heartbeatTimer.unref();
 }
 
-// Inicia o servidor (também usado pelo launcher Electron, que informa uma porta livre).
+// Inicia o servidor HTTP + WebSocket (porta e host opcionais; usado também pelos testes).
 function startServer(port, host) {
   loadAccounts();
   const listenPort = Number.isFinite(Number(port)) ? Number(port) : PORT;

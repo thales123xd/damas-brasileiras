@@ -40,9 +40,9 @@ fi
 
 echo "==> Copiando arquivos para $APP_DIR"
 mkdir -p "$APP_DIR" "$DATA_DIR"
-cp -r "$REPO_DIR/index.html" "$REPO_DIR/server.js" "$REPO_DIR/package.json" "$APP_DIR/"
-rm -rf "$APP_DIR/css" "$APP_DIR/js" "$APP_DIR/lib"
-cp -r "$REPO_DIR/css" "$REPO_DIR/js" "$REPO_DIR/lib" "$APP_DIR/"
+cp -r "$REPO_DIR/index.html" "$REPO_DIR/server.js" "$REPO_DIR/package.json" "$REPO_DIR/manifest.webmanifest" "$REPO_DIR/sw.js" "$REPO_DIR/offline.html" "$APP_DIR/"
+rm -rf "$APP_DIR/css" "$APP_DIR/js" "$APP_DIR/lib" "$APP_DIR/icons"
+cp -r "$REPO_DIR/css" "$REPO_DIR/js" "$REPO_DIR/lib" "$REPO_DIR/icons" "$APP_DIR/"
 
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DATA_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
@@ -109,4 +109,4 @@ echo
 echo "Pronto! Endereço público: https://$DOMAIN"
 echo "Teste: curl -fsS https://$DOMAIN/health"
 echo "Abra as portas TCP 80 e 443 na rede/security list do provedor (na Oracle: VCN -> Security List -> Ingress Rules)."
-echo "No launcher, coloque https://$DOMAIN em serverUrl (config.json)."
+echo "Pronto! Acesse https://$DOMAIN no navegador e instale o site como aplicativo (PWA) se quiser jogar offline."
