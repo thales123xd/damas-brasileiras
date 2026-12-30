@@ -23,11 +23,24 @@ const MIN_TIME_CONTROL = Math.max(1, Number(process.env.MIN_TIME_CONTROL || 60))
 const ROOM_TTL_MS = 10 * 60 * 1000;
 
 // ------------------------------------------------------------------ contas de jogadores
-// Contas ficam salvas em data/accounts.json (ou no caminho de ACCOUNTS_FILE).
+// Contas ficam salvas em data/accounts.json (ou no caminho de ACCOUNTS_FILE /
+// --accounts-file "D:\DamasBrasil\accounts.json" para guardar num SSD/pasta própria).
 // Senhas nunca são gravadas em texto puro: scrypt com sal aleatório por conta.
-const ACCOUNTS_FILE = process.env.ACCOUNTS_FILE
+let ACCOUNTS_FILE = process.env.ACCOUNTS_FILE
   ? path.resolve(process.env.ACCOUNTS_FILE)
   : path.join(ROOT, 'data', 'accounts.json');
+(function parseAccountsFileArg() {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--accounts-file' && argv[i + 1]) { ACCOUNTS_FILE = path.resolve(argv[i + 1]); return; }
+    if (arg.indexOf('--accounts-file=') === 0) {
+      const value = arg.slice('--accounts-file='.length);
+      if (value) ACCOUNTS_FILE = path.resolve(value);
+      return;
+    }
+  }
+})();
 const accounts = { users: {}, sessions: {}, seasons: {}, tournaments: {}, counters: {} };
 const accountConns = new Map(); // chave da conta -> Set(conexões WebSocket)
 const queue = [];               // fila do matchmaking
@@ -37,7 +50,17 @@ const NICKNAME_RE = /^[\p{L}\p{N}_-]{3,16}$/u;
 const MAX_SESSIONS_PER_USER = 20;
 const hasOwn = function (obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); };
 
+function resetAccounts() {
+  accounts.users = {};
+  accounts.sessions = {};
+  accounts.seasons = {};
+  accounts.tournaments = {};
+  accounts.counters = {};
+  delete accounts.currentSeasonId;
+}
+
 function loadAccounts() {
+  resetAccounts();
   try {
     const data = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, 'utf8'));
     if (data && typeof data === 'object') {
@@ -51,6 +74,16 @@ function loadAccounts() {
   } catch (e) { /* arquivo ainda não existe: começa sem contas */ }
   Club.ensureAccountsData(accounts);
 }
+
+// Troca o arquivo de contas em tempo real (usado pelo launcher ao escolher outra pasta/SSD).
+function setAccountsFile(file) {
+  if (!file || typeof file !== 'string') return false;
+  ACCOUNTS_FILE = path.resolve(file);
+  loadAccounts();
+  return true;
+}
+
+function getAccountsFile() { return ACCOUNTS_FILE; }
 
 function saveAccounts() {
   try {
@@ -2007,5 +2040,7 @@ module.exports = {
   stopServer: stopServer,
   loadAccounts: loadAccounts,
   saveAccounts: saveAccounts,
+  setAccountsFile: setAccountsFile,
+  getAccountsFile: getAccountsFile,
   accounts: accounts
 };

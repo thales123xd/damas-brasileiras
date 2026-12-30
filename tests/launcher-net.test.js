@@ -30,6 +30,24 @@ test('app de desktop carrega a interface empacotada e aceita servidor remoto só
   assert.match(app, /apiPath\('\/health'\)/);
 });
 
+test('launcher permite escolher a pasta das contas no SSD e trocar o arquivo em tempo real', function () {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const root = path.join(__dirname, '..');
+  const main = fs.readFileSync(path.join(root, 'launcher', 'main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(root, 'launcher', 'preload.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'launcher', 'index.html'), 'utf8');
+  const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  assert.match(main, /dataDir/);
+  assert.match(main, /choose-data-folder/);
+  assert.match(main, /showOpenDialog/);
+  assert.match(main, /setAccountsFile/);
+  assert.match(preload, /chooseDataFolder/);
+  assert.match(html, /btnChooseDataFolder/);
+  assert.match(server, /--accounts-file/);
+  assert.match(server, /function setAccountsFile/);
+});
+
 test('launcher não expõe mais API de login com Google', function () {
   const fs = require('node:fs');
   const path = require('node:path');

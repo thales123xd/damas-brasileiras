@@ -167,6 +167,35 @@ test('API e /health liberam CORS para o app de desktop usar servidor remoto', as
   assert.equal(health.headers.get('access-control-allow-origin'), '*');
 });
 
+test('servidor grava todas as contas no arquivo indicado por --accounts-file (SSD/pasta própria)', async function () {
+  const customDir = path.join(TMP_DIR, 'ssd-contas');
+  fs.mkdirSync(customDir, { recursive: true });
+  const customFile = path.join(customDir, 'accounts.json');
+  const ignoredFile = path.join(TMP_DIR, 'nao-usar.json');
+  const port = 4900 + Math.floor(Math.random() * 200);
+  const proc = spawn(process.execPath, ['server.js', '--accounts-file', customFile], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { PORT: String(port), CLAIM_MS: '300', MIN_TIME_CONTROL: '1', ACCOUNTS_FILE: ignoredFile }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  try {
+    await waitUrl('http://127.0.0.1:' + port + '/health', 6000);
+    const r = await fetch('http://127.0.0.1:' + port + '/api/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: 'NoSSD', password: 'senha123' })
+    });
+    const body = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(body.ok, true);
+    const disk = JSON.parse(fs.readFileSync(customFile, 'utf8'));
+    assert.ok(disk.users.nossd);
+    assert.equal(fs.existsSync(ignoredFile), false);
+  } finally {
+    try { proc.kill(); } catch (e) {}
+  }
+});
+
 test('cadastro recusa apelido inválido e senha curta', async function () {
   const badNick = await postJson('/api/register', { nickname: 'ab', password: 'senha123' });
   assert.equal(badNick.status, 400);

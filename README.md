@@ -10,7 +10,8 @@ Jogo completo de **damas brasileiras (64 casas)** com regras oficiais, captura o
 - **Novo sistema de login**: apelido + senha (somente). O apelido é único: tentar criar outra conta com o mesmo nome — mesmo mudando maiúsculas/minúsculas — é bloqueado.
 - **Instalador NSIS** (“Avançar > Instalar”) com atalhos na área de trabalho e menu Iniciar, gerado por `electron-builder`.
 - **Atualização automática** via `electron-updater` (baixa a nova versão em segundo plano e oferece “Reiniciar e instalar”).
-- **Dados persistentes**: contas, sessão, configuração e backups ficam em `%APPDATA%\Damas Brasil`, fora da pasta de instalação — atualizar ou reinstalar o aplicativo **não apaga** contas, ELO, amigos nem histórico.
+- **Dados persistentes e no seu SSD**: contas, sessão, configuração e backups ficam em `%APPDATA%\Damas Brasil` ou na pasta que você escolher no seu SSD (botão **Escolher pasta das contas**), fora da pasta de instalação — atualizar ou reinstalar o aplicativo **não apaga** contas, ELO, amigos nem histórico.
+- **Sem serviços de terceiros**: todas as contas ficam em um único `accounts.json` local, com senhas em hash scrypt + sal; nada de nuvem, banco externo ou login social.
 - O jogo roda dentro do launcher usando o **servidor local embutido** (offline, este aparelho) ou um **servidor remoto** configurado (online entre pessoas).
 
 **Jogo e site:**
@@ -48,7 +49,7 @@ O launcher usa Electron (dependências de desenvolvimento) para gerar o executá
 ```bash
 npm install          # baixa Electron, electron-builder e electron-updater
 npm run launcher     # abre o launcher em modo desenvolvimento
-npm run dist         # gera o instalador em dist/DamasBrasil-Setup-2.1.0.exe
+npm run dist         # gera o instalador em dist/DamasBrasil-Setup-2.1.1.exe
 npm run icon         # regenera ícones e arte lateral do instalador
 ```
 
@@ -58,7 +59,7 @@ Para os testes automatizados (motor, IA, servidor, clube, contas/login e utilit�
 
 ```bash
 npm test
-# 71 testes
+# 73 testes
 ```
 
 ### Jogar sem o servidor
@@ -73,7 +74,7 @@ Abrindo `index.html` direto no navegador (ou hospedando só os arquivos estátic
 | `HOST` | `0.0.0.0` | Interface de escuta |
 | `CLAIM_MS` | `8000` | Tempo (ms) de desconexão até o adversário poder encerrar a partida por abandono |
 | `MIN_TIME_CONTROL` | `60` | Tempo mínimo aceito (segundos) para o relógio de uma sala |
-| `ACCOUNTS_FILE` | `data/accounts.json` | Arquivo JSON onde ficam contas e sessões (senhas com hash scrypt + sal) |
+| `ACCOUNTS_FILE` | `data/accounts.json` | Arquivo JSON onde ficam contas e sessões (senhas com hash scrypt + sal). Também aceita `--accounts-file <caminho>` na linha de comando |
 
 ---
 
@@ -87,7 +88,7 @@ Abrindo `index.html` direto no navegador (ou hospedando só os arquivos estátic
 - **Entrar / Criar conta** com apelido + senha, com validação e mensagens claras. O servidor recusa apelido já existente (`409 apelido-em-uso`), comparando sem diferenciar maiúsculas/minúsculas. Este é o único método de login — não há login social nem por e-mail.
 - **JOGAR**: valida a sessão em `GET /api/me` e abre a janela do jogo já autenticada, sem moldura, com controles de janela próprios no topo (arrastar, minimizar, maximizar e fechar). O `game-preload.js` injeta a conta no `localStorage` e informa a URL do servidor remoto (quando houver) antes da interface empacotada carregar; a interface vem sempre do servidor local embutido no app. Ao fechar o jogo, o launcher volta e atualiza os dados da conta.
 - **Atualizações**: verifica ao abrir (e pelo botão “Verificar atualizações”), baixa em segundo plano e mostra o botão “Reiniciar e instalar”.
-- **Rodapé**: versão, servidor em uso e botão “Pasta de dados” (abre `%APPDATA%\Damas Brasil`).
+- **Rodapé**: versão, servidor em uso e botões **Escolher pasta das contas** (escolhe qualquer pasta/SSD para guardar `accounts.json` e backups) e **Abrir pasta das contas** (abre a pasta atual).
 
 ### Onde ficam os dados (e por que atualizar não apaga nada)
 
@@ -95,12 +96,28 @@ Tudo fica em `%APPDATA%\Damas Brasil\` (ou `%APPDATA%\damas-brasil\`, conforme o
 
 | Arquivo/pasta | Conteúdo |
 | --- | --- |
-| `data\accounts.json` | Contas, sessões, clube, ELO, amigos, torneios, temporadas |
-| `data\backups\accounts-AAAA-MM-DD.json` | Backup automático diário (mantém os 7 mais recentes) |
+| `data\accounts.json` (ou `<dataDir>\accounts.json`) | Contas, sessões, clube, ELO, amigos, torneios, temporadas |
+| `data\backups\accounts-AAAA-MM-DD.json` (ou `<dataDir>\backups\...`) | Backup automático diário (mantém os 7 mais recentes) |
 | `session.json` | Sessão lembrada do launcher (apelido + token) para entrar direto |
 | `config.json` | Configuração editável (veja abaixo) |
 
 O instalador/atualizador substitui apenas os arquivos do programa (em `%LOCALAPPDATA%\Programs\Damas Brasil`); a pasta de dados do usuário nunca é sobrescrita. O `deleteAppDataOnUninstall` fica `false` de propósito.
+
+### Contas no seu próprio SSD (sem serviços de terceiros)
+
+Não é preciso nenhum serviço externo, banco de dados, login social ou nuvem: **todas as contas ficam num único arquivo JSON** (`accounts.json`, com senhas em hash scrypt + sal) que você pode guardar onde quiser.
+
+- **No launcher:** clique em **Escolher pasta das contas** no rodapé e selecione uma pasta no seu SSD (ex.: `D:\DamasBrasil`). O launcher copia o `accounts.json` atual para lá, grava `"dataDir": "D:\\DamasBrasil"` no `config.json` e passa a salvar contas e backups (`D:\DamasBrasil\backups\`) direto nessa pasta. Atualizações/reinstalações do app não mexem nela.
+- **Sem o launcher (servidor próprio):** rode o servidor apontando para o arquivo no SSD, por variável de ambiente ou argumento:
+
+```bash
+# Windows (PowerShell)
+$env:ACCOUNTS_FILE = "D:\DamasBrasil\accounts.json"; node server.js
+# ou
+node server.js --accounts-file "D:\DamasBrasil\accounts.json"
+```
+
+- **Jogar online usando o seu PC (sem hospedagem de terceiros):** o `node server.js` já escuta em todas as interfaces (`HOST=0.0.0.0`) usando esse mesmo `accounts.json`. Libere a porta `3000` no Firewall do Windows e, para amigos fora da sua rede, faça o redirecionamento de porta no roteador (ou use uma VPN/rede local). Amigos em rede local acessam `http://SEU-IP-LOCAL:3000`; no launcher, configure `serverUrl` com esse endereço. Feche o servidor ou desligue o PC quando não quiser que fique disponível.
 
 ### `config.json` do launcher
 
@@ -109,10 +126,12 @@ Criado automaticamente na primeira execução:
 ```json
 {
   "serverUrl": "",
-  "updateFeedUrl": ""
+  "updateFeedUrl": "",
+  "dataDir": ""
 }
 ```
 
+- `dataDir`: pasta onde ficam `accounts.json` e a subpasta `backups/`. Vazio usa `%APPDATA%\Damas Brasil\data`. Pode ser qualquer pasta do seu computador/SSD, ex.: `"D:\\DamasBrasil"`. Também dá para escolher pelo botão **Escolher pasta das contas** no rodapé do launcher (que copia o `accounts.json` atual para a nova pasta e passa a usá-la na hora).
 - `serverUrl`: vazio usa o servidor local embutido (`http://localhost:<porta livre>`). Preencha com a URL pública (ex.: `https://damas-brasil.exemplo.com`) para jogar online com outras pessoas: contas, clube, perfil, ranking e partidas online passam a usar esse servidor, mas a interface continua sendo a empacotada no app (o servidor remoto só precisa responder `/api/*`, `/health` e `/ws`; a API libera CORS com autenticação por token Bearer).
 - `updateFeedUrl`: URL de um feed `electron-updater` genérico (ex.: `https://github.com/SEU_USUARIO/SEU_REPO/releases/latest/download`). Vazio usa o feed definido no build (`package.json → build.publish`). Também pode ser definido por `DAMAS_UPDATE_URL`.
 - Configurações antigas de Google OAuth que ainda existam no `config.json` são simplesmente ignoradas.

@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('damasLauncher', {
   installUpdate: function () { return ipcRenderer.invoke('launcher:install-update'); },
   openExternal: function (url) { return ipcRenderer.invoke('launcher:open-external', url); },
   openDataFolder: function () { return ipcRenderer.invoke('launcher:open-data-folder'); },
+  chooseDataFolder: function () { return ipcRenderer.invoke('launcher:choose-data-folder'); },
   minimize: function () { ipcRenderer.send('win:minimize'); },
   toggleMaximize: function () { ipcRenderer.send('win:toggle-maximize'); },
   close: function () { ipcRenderer.send('win:close'); },

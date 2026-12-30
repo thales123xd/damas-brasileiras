@@ -718,6 +718,7 @@ input { user-select: text; }
 }
 
 .foot-left { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.foot-right { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .foot-ver strong { color: #c4cfe9; }
 .foot-sep { opacity: 0.5; }
 

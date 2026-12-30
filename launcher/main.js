@@ -10,7 +10,7 @@
  */
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, nativeImage, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
@@ -49,7 +49,15 @@ app.setAppUserModelId(APP_ID);
 function userDataDir() { return app.getPath('userData'); }
 function configFile() { return path.join(userDataDir(), 'config.json'); }
 function sessionFile() { return path.join(userDataDir(), 'session.json'); }
-function accountsDir() { return path.join(userDataDir(), 'data'); }
+
+// Pasta das contas: por padrão %APPDATA%\Damas Brasil\data, ou uma pasta escolhida
+// pelo usuário (ex.: D:\DamasBrasil) via config.json -> dataDir / botão no launcher.
+function customDataDir() {
+  const raw = config && typeof config.dataDir === 'string' ? config.dataDir.trim() : '';
+  if (!raw) return '';
+  try { return path.isAbsolute(raw) ? path.resolve(raw) : ''; } catch (e) { return ''; }
+}
+function accountsDir() { return customDataDir() || path.join(userDataDir(), 'data'); }
 function accountsFile() { return path.join(accountsDir(), 'accounts.json'); }
 
 function readJson(file, fallback) {
@@ -75,7 +83,8 @@ function writeJsonAtomic(file, obj) {
 function loadConfig() {
   const defaults = {
     serverUrl: '',
-    updateFeedUrl: ''
+    updateFeedUrl: '',
+    dataDir: ''
   };
   const stored = readJson(configFile(), {});
   const merged = Object.assign({}, defaults, stored);
@@ -347,7 +356,14 @@ async function buildState() {
     session: session ? { nickname: session.nickname } : null,
     news: newsItems,
     update: lastUpdateState,
-    paths: { userData: userDataDir(), accountsFile: accountsFile(), configFile: configFile() },
+    paths: {
+      userData: userDataDir(),
+      accountsDir: accountsDir(),
+      accountsFile: accountsFile(),
+      backupsDir: path.join(accountsDir(), 'backups'),
+      configFile: configFile(),
+      customDataDir: !!customDataDir()
+    },
     window: { maximized: !!(launcherWindow && launcherWindow.isMaximized()) }
   };
 }
@@ -497,7 +513,49 @@ function registerIpc() {
   });
 
   ipcMain.handle('launcher:open-data-folder', async function () {
-    try { await shell.openPath(userDataDir()); return { ok: true }; } catch (e) { return { ok: false }; }
+    try {
+      fs.mkdirSync(accountsDir(), { recursive: true });
+      await shell.openPath(accountsDir());
+      return { ok: true };
+    } catch (e) { return { ok: false }; }
+  });
+
+  ipcMain.handle('launcher:choose-data-folder', async function () {
+    let picked;
+    try {
+      picked = await dialog.showOpenDialog(launcherWindow || undefined, {
+        title: 'Escolher pasta para guardar as contas (ex.: no seu SSD)',
+        defaultPath: accountsDir(),
+        properties: ['openDirectory', 'createDirectory']
+      });
+    } catch (e) { return { ok: false, message: 'Não foi possível abrir o seletor de pastas.' }; }
+    if (!picked || picked.canceled || !picked.filePaths || !picked.filePaths.length) return { ok: false, canceled: true };
+    const targetDir = path.resolve(picked.filePaths[0]);
+    const targetFile = path.join(targetDir, 'accounts.json');
+    const currentFile = accountsFile();
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+      // Leva o arquivo de contas atual junto para o novo local, sem apagar o antigo.
+      if (targetDir !== accountsDir() && fs.existsSync(currentFile) && !fs.existsSync(targetFile)) {
+        fs.copyFileSync(currentFile, targetFile);
+      }
+      config.dataDir = targetDir;
+      writeJsonAtomic(configFile(), config);
+      process.env.ACCOUNTS_FILE = targetFile;
+      if (damasServer && typeof damasServer.setAccountsFile === 'function') {
+        damasServer.setAccountsFile(targetFile);
+        if (!fs.existsSync(targetFile)) damasServer.saveAccounts();
+      }
+      backupAccountsDaily();
+      await refreshAccount();
+      return {
+        ok: true,
+        message: 'Contas agora ficam em ' + targetFile,
+        state: await buildState()
+      };
+    } catch (e) {
+      return { ok: false, message: 'Não foi possível usar essa pasta: ' + (e && e.message ? e.message : 'erro desconhecido') };
+    }
   });
 }
 

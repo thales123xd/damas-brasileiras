@@ -24,6 +24,12 @@
     "text": "Captura obrigatória, Lei da Maioria e dama voadora como nas regras brasileiras de 64 casas. Jogue contra o computador no fácil, médio, difícil, mestre ou treinador, ou desafie outras pessoas por link."
   },
   {
+    "tag": "Contas",
+    "date": "30/12/2026",
+    "title": "Suas contas num arquivo no seu próprio SSD",
+    "text": "Clique em \"Escolher pasta das contas\" no rodapé do launcher e escolha uma pasta no seu SSD (ex.: D:\\DamasBrasil). O accounts.json e os backups passam a ficar nela na hora, sem serviços de terceiros — e continuam lá após qualquer atualização do app."
+  },
+  {
     "tag": "Novidade",
     "date": "30/12/2026",
     "title": "Academia Tática, perfil público e aparência do tabuleiro",

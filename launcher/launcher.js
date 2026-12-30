@@ -24,7 +24,7 @@
     updateTitle: $('updateTitle'), updateVersion: $('updateVersion'), updateMsg: $('updateMsg'),
     updateDot: $('updateDot'), updateProgress: $('updateProgress'), updateBar: $('updateBar'),
     btnCheckUpdates: $('btnCheckUpdates'), btnInstallUpdate: $('btnInstallUpdate'),
-    appVersion: $('appVersion'), btnDataFolder: $('btnDataFolder'),
+    appVersion: $('appVersion'), btnDataFolder: $('btnDataFolder'), btnChooseDataFolder: $('btnChooseDataFolder'),
     toast: $('toast'), busyOverlay: $('busyOverlay'), busyText: $('busyText')
   };
 
@@ -62,6 +62,12 @@
     els.authPass.classList.remove('invalid');
   }
 
+  function shortenPath(fullPath) {
+    const parts = String(fullPath || '').split(/[\\/]+/).filter(Boolean);
+    if (parts.length <= 2) return fullPath;
+    return '…\\' + parts.slice(-2).join('\\');
+  }
+
   // ------------------------------------------------------------ estado
   function applyState(next) {
     if (!next || typeof next !== 'object') return;
@@ -75,9 +81,16 @@
     els.serverLabel.textContent = state.online
       ? (state.remoteServer ? 'Servidor online' : 'Servidor local online')
       : 'Servidor offline';
-    els.serverInfo.textContent = state.online
-      ? (state.remoteServer ? ('Conectado a ' + state.apiBase.replace(/^https?:\/\//, '')) : 'Servidor local embutido · dados em ' + (state.paths && state.paths.userData ? 'AppData' : 'disco'))
-      : 'Sem conexão com o servidor';
+    if (state.remoteServer) {
+      els.serverInfo.textContent = state.online ? 'Conectado a ' + state.apiBase.replace(/^https?:\/\//, '') : 'Sem conexão com o servidor';
+      els.serverInfo.title = state.apiBase || '';
+    } else {
+      const accountsDir = state.paths && state.paths.accountsDir ? state.paths.accountsDir : '';
+      els.serverInfo.textContent = state.online
+        ? ('Contas em ' + (accountsDir ? shortenPath(accountsDir) : 'pasta local'))
+        : 'Sem conexão com o servidor';
+      els.serverInfo.title = accountsDir || '';
+    }
 
     renderNews(state.news || []);
     renderAccount(state.account);
@@ -315,6 +328,17 @@
   els.btnCheckUpdates.addEventListener('click', checkUpdates);
   els.btnInstallUpdate.addEventListener('click', installUpdate);
   els.btnDataFolder.addEventListener('click', function () { api.openDataFolder(); });
+  els.btnChooseDataFolder.addEventListener('click', async function () {
+    try {
+      const res = await api.chooseDataFolder();
+      if (!res || res.canceled) return;
+      if (res.state) applyState(res.state);
+      else await refreshState();
+      showToast(res.message || (res.ok ? 'Pasta das contas atualizada.' : 'Não foi possível trocar a pasta.'), res.ok ? 'success' : 'error');
+    } catch (e) {
+      showToast('Não foi possível escolher a pasta das contas.', 'error');
+    }
+  });
 
   els.passToggle.addEventListener('click', function () {
     const show = els.authPass.type === 'password';
