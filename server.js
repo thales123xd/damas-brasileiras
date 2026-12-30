@@ -368,7 +368,9 @@ function clubMePayload(key) {
         losses: seasonRow ? seasonRow.losses : 0,
         draws: seasonRow ? seasonRow.draws : 0,
         winRate: seasonRow ? seasonRow.winRate : 0
-      }
+      },
+      tactics: Club.tacticsView(user),
+      achievements: Club.achievements(user)
     },
     history: history,
     friends: friends,
@@ -376,6 +378,63 @@ function clubMePayload(key) {
     outgoingRequests: outgoingRequests,
     challenges: incomingChallenges,
     seasons: { current: { id: current.id, name: current.name, endsAt: current.endsAt, daysLeft: current.daysLeft }, past: seasons.past }
+  };
+}
+
+function publicProfilePayload(key, viewerKey) {
+  const user = userByKey(key);
+  if (!user) return null;
+  const ranking = Club.rankUsers(accounts, onlineKeySet());
+  const mine = ranking.find(function (row) { return row.key === key; }) || { rank: null };
+  const seasons = Club.seasonView(accounts);
+  const current = seasons.current;
+  const seasonRow = current.standings.find(function (row) { return row.nickname === user.nickname; }) || null;
+  let relation = 'none';
+  if (viewerKey) {
+    if (viewerKey === key) relation = 'self';
+    else if (user.friends.indexOf(viewerKey) >= 0) relation = 'friend';
+    else if (user.friendRequests.outgoing[viewerKey]) relation = 'incoming';
+    else if (user.friendRequests.incoming[viewerKey]) relation = 'outgoing';
+  }
+  const history = (user.history || []).slice(0, 20).map(function (entry) {
+    const copy = Object.assign({}, entry);
+    delete copy.opponentKey;
+    return copy;
+  });
+  return {
+    ok: true,
+    relation: relation,
+    serverNow: Date.now(),
+    profile: {
+      nickname: user.nickname,
+      createdAt: user.createdAt,
+      rating: user.rating,
+      peakRating: user.peakRating,
+      rank: mine.rank,
+      online: isOnline(key),
+      title: user.honors.length ? user.honors[0].label : null,
+      honors: user.honors.slice(0, 10),
+      friendsCount: (user.friends || []).filter(function (f) { return hasOwn(accounts.users, f); }).length,
+      stats: {
+        games: user.stats.games, wins: user.stats.wins, losses: user.stats.losses, draws: user.stats.draws,
+        winRate: Club.winRate(user.stats.wins, user.stats.games),
+        currentStreak: user.stats.currentStreak, bestStreak: user.stats.bestStreak,
+        tournamentsWon: user.stats.tournamentsWon, lastPlayedAt: user.stats.lastPlayedAt
+      },
+      season: {
+        id: current.id, name: current.name, endsAt: current.endsAt, daysLeft: current.daysLeft,
+        points: seasonRow ? seasonRow.points : 0,
+        rank: seasonRow ? seasonRow.rank : null,
+        games: seasonRow ? seasonRow.games : 0,
+        wins: seasonRow ? seasonRow.wins : 0,
+        losses: seasonRow ? seasonRow.losses : 0,
+        draws: seasonRow ? seasonRow.draws : 0,
+        winRate: seasonRow ? seasonRow.winRate : 0
+      },
+      tactics: Club.tacticsView(user),
+      achievements: Club.achievements(user)
+    },
+    history: history
   };
 }
 
@@ -568,6 +627,41 @@ function apiTournamentLeave(res, acc, body) {
   return apiJson(res, 200, { ok: true, message: 'Você saiu do torneio.' });
 }
 
+function apiTacticsSubmit(res, acc, body) {
+  const kind = String(body.kind || '');
+  let result;
+  if (kind === 'daily') {
+    result = Club.recordTacticsDaily(accounts, acc.key, String(body.date || ''), String(body.difficulty || ''));
+  } else if (kind === 'rush') {
+    result = Club.recordTacticsRush(accounts, acc.key, body.score, body.solved);
+  } else {
+    return apiError(res, 400, 'tipo-invalido', 'Tipo de envio inválido.');
+  }
+  if (!result || !result.ok) {
+    return apiError(res, 400, (result && result.code) || 'envio-invalido', (result && result.message) || 'Não foi possível registrar o resultado.');
+  }
+  saveAccounts();
+  sendToAccount(acc.key, { type: 'club-update' });
+  let message;
+  if (kind === 'daily') {
+    if (result.firstCompletion) {
+      const streak = result.tactics.dailyStreak;
+      message = 'Tática do Dia concluída! Sequência de ' + streak + ' dia' + (streak === 1 ? '' : 's') + '.';
+    } else if (result.newlySolved) message = 'Desafio registrado na Tática do Dia.';
+    else message = 'Desafio já registrado.';
+  } else {
+    message = result.newBest ? 'Novo recorde no Rush Tático: ' + result.tactics.rushBest + ' pontos!' : 'Resultado do Rush Tático registrado.';
+  }
+  return apiJson(res, 200, {
+    ok: true, message: message,
+    newlySolved: !!result.newlySolved,
+    completedDay: !!result.completedDay,
+    firstCompletion: !!result.firstCompletion,
+    newBest: !!result.newBest,
+    tactics: result.tactics
+  });
+}
+
 function handleApi(req, res, pathname) {
   if (pathname === '/api/me') {
     if (req.method !== 'GET') return apiError(res, 405, 'metodo-invalido', 'Método não permitido.');
@@ -579,7 +673,7 @@ function handleApi(req, res, pathname) {
       profile: user ? { rating: user.rating, peakRating: user.peakRating, games: user.stats.games, wins: user.stats.wins } : null
     });
   }
-  if (pathname === '/api/ranking' || pathname === '/api/seasons' || pathname === '/api/tournaments' || pathname === '/api/club/me') {
+  if (pathname === '/api/ranking' || pathname === '/api/seasons' || pathname === '/api/tournaments' || pathname === '/api/club/me' || pathname === '/api/profile' || pathname === '/api/tactics/ranking') {
     if (req.method !== 'GET') return apiError(res, 405, 'metodo-invalido', 'Método não permitido.');
     Club.ensureAccountsData(accounts);
     if (pathname === '/api/ranking') {
@@ -592,6 +686,18 @@ function handleApi(req, res, pathname) {
     if (pathname === '/api/tournaments') {
       return apiJson(res, 200, { ok: true, tournaments: tournamentsListPayload(), serverNow: Date.now() });
     }
+    if (pathname === '/api/tactics/ranking') {
+      return apiJson(res, 200, { ok: true, ranking: Club.tacticsRanking(accounts, onlineKeySet()) });
+    }
+    if (pathname === '/api/profile') {
+      const url = new URL(req.url, 'http://localhost');
+      const nickname = cleanNickname(url.searchParams.get('nick') || '');
+      if (!nickname) return apiError(res, 400, 'apelido-invalido', 'Informe o apelido do jogador.');
+      const viewer = resolveAccount(bearerToken(req));
+      const payload = publicProfilePayload(nickKey(nickname), viewer ? viewer.key : null);
+      if (!payload) return apiError(res, 404, 'jogador-nao-encontrado', 'Jogador não encontrado.');
+      return apiJson(res, 200, payload);
+    }
     const acc = resolveAccount(bearerToken(req));
     if (!acc) return apiError(res, 401, 'nao-autenticado', 'Sessão expirada. Entre novamente.');
     return apiJson(res, 200, clubMePayload(acc.key));
@@ -599,7 +705,8 @@ function handleApi(req, res, pathname) {
   const postRoutes = new Set([
     '/api/register', '/api/login', '/api/logout',
     '/api/friends/request', '/api/friends/respond', '/api/friends/remove',
-    '/api/tournaments/create', '/api/tournaments/join', '/api/tournaments/leave'
+    '/api/tournaments/create', '/api/tournaments/join', '/api/tournaments/leave',
+    '/api/tactics/submit'
   ]);
   if (!postRoutes.has(pathname)) {
     return apiError(res, 404, 'nao-encontrado', 'Rota não encontrada.');
@@ -622,6 +729,7 @@ function handleApi(req, res, pathname) {
     if (pathname === '/api/tournaments/create') return apiTournamentCreate(res, acc, body);
     if (pathname === '/api/tournaments/join') return apiTournamentJoin(res, acc, body);
     if (pathname === '/api/tournaments/leave') return apiTournamentLeave(res, acc, body);
+    if (pathname === '/api/tactics/submit') return apiTacticsSubmit(res, acc, body);
     return apiError(res, 404, 'nao-encontrado', 'Rota não encontrada.');
   });
 }
@@ -637,7 +745,7 @@ const MIME = {
 };
 const STATIC_FILES = new Set([
   '/index.html', '/css/styles.css', '/js/engine.js', '/js/ai.js',
-  '/js/ai-worker.js', '/js/analysis.js', '/js/audio.js', '/js/app.js'
+  '/js/ai-worker.js', '/js/analysis.js', '/js/audio.js', '/js/tactics.js', '/js/app.js'
 ]);
 
 const server = http.createServer(function (req, res) {

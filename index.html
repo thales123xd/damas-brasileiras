@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=1">
+  <link rel="stylesheet" href="css/styles.css?v=3">
 </head>
 <body>
   <div class="app">
@@ -23,6 +23,7 @@
       </a>
       <nav class="topnav" aria-label="Navegação principal">
         <button class="nav-link active" id="navHome" type="button">Jogar</button>
+        <button class="nav-link" id="navTactics" type="button">Tática</button>
         <button class="nav-link" id="navClub" type="button">Clube</button>
         <button class="nav-link" id="navRules" type="button">Regras</button>
       </nav>
@@ -156,6 +157,47 @@
               </div>
               <p class="online-ranked-note">Contas cadastradas jogam valendo ELO e sobem no <button type="button" class="link-btn" data-open-club="ranking">ranking do clube</button>.</p>
             </article>
+
+            <article class="mode-card mode-tactics">
+              <span class="mode-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><path d="M12 2.4v3M12 18.6v3M2.4 12h3M18.6 12h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <div class="mode-tactics-copy">
+                <div class="mode-tactics-top"><span class="eyebrow">Novidade · treino diário</span><span class="mode-tag">Grátis</span></div>
+                <h3>Academia Tática</h3>
+                <p>Três desafios novos por dia, Rush Tático de 3 minutos e ranking de treino. Encontre a única jogada certa em posições de captura em cadeia, dama voadora, coroação e jogadas silenciosas.</p>
+              </div>
+              <button class="btn outline" id="btnOpenTactics" type="button">Treinar agora</button>
+            </article>
+          </div>
+        </section>
+
+        <section class="appearance-section" aria-labelledby="appearanceTitle">
+          <div class="section-head">
+            <div class="section-title">
+              <span class="eyebrow">Seu tabuleiro, seu estilo</span>
+              <h2 id="appearanceTitle">Aparência do tabuleiro</h2>
+            </div>
+          </div>
+          <div class="panel appearance-panel">
+            <div class="appearance-block">
+              <span class="config-label">Tema</span>
+              <div class="theme-pills" id="themePills" role="radiogroup" aria-label="Tema do tabuleiro">
+                <button type="button" role="radio" data-theme="classico" aria-checked="true" class="active"><span class="theme-swatch theme-swatch-classico" aria-hidden="true"></span>Clássico</button>
+                <button type="button" role="radio" data-theme="madeira" aria-checked="false"><span class="theme-swatch theme-swatch-madeira" aria-hidden="true"></span>Madeira</button>
+                <button type="button" role="radio" data-theme="oceano" aria-checked="false"><span class="theme-swatch theme-swatch-oceano" aria-hidden="true"></span>Oceano</button>
+                <button type="button" role="radio" data-theme="contraste" aria-checked="false"><span class="theme-swatch theme-swatch-contraste" aria-hidden="true"></span>Contraste</button>
+              </div>
+            </div>
+            <div class="appearance-block">
+              <span class="config-label">Coordenadas</span>
+              <label class="coords-toggle" for="coordsToggle">
+                <input type="checkbox" id="coordsToggle" data-coords-toggle checked>
+                <span class="toggle-track" aria-hidden="true"><span></span></span>
+                <span>Mostrar letras e números nas casas</span>
+              </label>
+            </div>
+            <p class="appearance-note">O tema e as coordenadas valem para o tabuleiro do jogo, o tabuleiro inicial e os desafios da Academia Tática.</p>
           </div>
         </section>
 
@@ -176,6 +218,24 @@
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </section>
+      </section>
+
+      <!-- ============================= ACADEMIA TÁTICA ============================= -->
+      <section id="tacticsScreen" class="screen tactics-screen" hidden>
+        <div class="tactics-head">
+          <div class="tactics-head-copy">
+            <span class="eyebrow"><span class="eyebrow-dot"></span>Academia Tática</span>
+            <h1>Treine o <em>olho tático</em></h1>
+            <p class="tactics-lead">Desafios de damas brasileiras com solução única: capturas em cadeia, dama voadora, coroação e jogadas silenciosas. Três puzzles novos por dia, Rush de 3 minutos e ranking de treino.</p>
+          </div>
+          <div id="tacticsStatsChip" class="tactics-stats-chip"></div>
+        </div>
+        <div class="tactics-tabs club-tabs" id="tacticsTabs" role="tablist" aria-label="Seções da Academia Tática">
+          <button type="button" role="tab" class="club-tab tactics-tab active" data-tactics-tab="daily" aria-selected="true">Tática do Dia</button>
+          <button type="button" role="tab" class="club-tab tactics-tab" data-tactics-tab="rush" aria-selected="false">Rush Tático</button>
+          <button type="button" role="tab" class="club-tab tactics-tab" data-tactics-tab="ranking" aria-selected="false">Ranking</button>
+        </div>
+        <div id="tacticsContent" class="tactics-content" aria-live="polite"></div>
       </section>
 
       <!-- ============================= TELA DO CLUBE ============================= -->
@@ -210,6 +270,7 @@
             <span id="gameRoomInfo" class="room-info" hidden></span>
           </div>
           <div class="game-top-actions">
+            <button class="btn subtle" id="btnAppearanceGame" type="button">Aparência</button>
             <button class="btn subtle" id="btnRulesGame" type="button">Regras</button>
             <button class="btn subtle" id="btnDownloadPgnTop" type="button">
               <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -253,10 +314,11 @@
   <div id="toastWrap" class="toast-wrap" aria-live="polite" aria-atomic="false"></div>
   <div id="modalRoot" class="modal-root" hidden></div>
 
-  <script src="js/engine.js?v=2"></script>
-  <script src="js/ai.js?v=2"></script>
-  <script src="js/analysis.js?v=2"></script>
-  <script src="js/audio.js?v=2"></script>
-  <script src="js/app.js?v=2"></script>
+  <script src="js/engine.js?v=3"></script>
+  <script src="js/ai.js?v=3"></script>
+  <script src="js/analysis.js?v=3"></script>
+  <script src="js/audio.js?v=3"></script>
+  <script src="js/tactics.js?v=3"></script>
+  <script src="js/app.js?v=3"></script>
 </body>
 </html>

@@ -92,6 +92,9 @@ test('HTTP: site estático, health check e bloqueio de arquivos internos', async
   const analysis = await fetch('http://127.0.0.1:' + PORT + '/js/analysis.js');
   assert.equal(analysis.status, 200);
   assert.match(await analysis.text(), /DamasAnalysis/);
+  const tacticsJs = await fetch('http://127.0.0.1:' + PORT + '/js/tactics.js');
+  assert.equal(tacticsJs.status, 200);
+  assert.match(await tacticsJs.text(), /DamasTactics/);
   const css = await fetch('http://127.0.0.1:' + PORT + '/css/styles.css');
   assert.equal(css.status, 200);
   const bad = await fetch('http://127.0.0.1:' + PORT + '/server.js');
@@ -825,4 +828,182 @@ test('clube: torneio mata-mata de 4 jogadores, semifinais, final e campeão', as
   assert.ok(champRank.title);
 
   for (const c of clients) c.close();
+});
+
+// ------------------------------------------------------------------ academia tática, perfil público e conquistas
+test('tática e perfil: envio diário/rush, ranking, perfil público, relação de amizade e conquistas', async function () {
+  const ana = await registerPlayer('Tatica');
+  const beto = await registerPlayer('Rush');
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+  // perfil público sem autenticação e validações
+  assert.equal((await getApi('/api/profile')).status, 400);
+  assert.equal((await getApi('/api/profile?nick=Ninguem_' + Date.now())).status, 404);
+  const pub = await getApi('/api/profile?nick=' + encodeURIComponent(ana.nickname.toLowerCase()));
+  assert.equal(pub.status, 200);
+  assert.equal(pub.body.ok, true);
+  assert.equal(pub.body.relation, 'none');
+  assert.equal(pub.body.profile.nickname, ana.nickname);
+  assert.equal(pub.body.profile.rating, 1200);
+  assert.equal(pub.body.profile.achievements.length, 14);
+  assert.ok(pub.body.profile.achievements.every(function (b) { return b.unlocked === false; }));
+  assert.equal(pub.body.profile.tactics.totalSolved, 0);
+  assert.equal(pub.body.profile.tactics.rushBest, 0);
+  assert.ok(Array.isArray(pub.body.history));
+  assert.equal(pub.body.history.every(function (h) { return !('opponentKey' in h); }), true);
+
+  // envios exigem conta
+  assert.equal((await postApi('/api/tactics/submit', { kind: 'daily', date: today, difficulty: 'easy' })).status, 401);
+  assert.equal((await postApi('/api/tactics/submit', { token: ana.token, kind: 'outro' })).status, 400);
+  const badDate = await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: '2000-01-01', difficulty: 'easy' });
+  assert.equal(badDate.status, 400);
+  assert.equal(badDate.body.code, 'data-invalida');
+  const badDiff = await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: today, difficulty: 'turbo' });
+  assert.equal(badDiff.status, 400);
+  assert.equal(badDiff.body.code, 'dificuldade-invalida');
+
+  // tática do dia: fácil, repetição, médio e difícil completam o dia
+  let r = await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: today, difficulty: 'easy' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.newlySolved, true);
+  assert.equal(r.body.completedDay, false);
+  assert.equal(r.body.tactics.totalSolved, 1);
+  assert.equal(r.body.tactics.dailyCompletedToday, false);
+  r = await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: today, difficulty: 'easy' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.newlySolved, false);
+  assert.equal(r.body.tactics.totalSolved, 1);
+  await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: today, difficulty: 'medium' });
+  r = await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: today, difficulty: 'hard' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.newlySolved, true);
+  assert.equal(r.body.completedDay, true);
+  assert.equal(r.body.firstCompletion, true);
+  assert.equal(r.body.tactics.dailyCompletedToday, true);
+  assert.equal(r.body.tactics.dailyStreak, 1);
+  assert.equal(r.body.tactics.totalSolved, 3);
+
+  // dia anterior completo (tolerância de fuso) eleva a sequência para 2
+  for (const diff of ['easy', 'medium', 'hard']) {
+    await postApi('/api/tactics/submit', { token: ana.token, kind: 'daily', date: yesterday, difficulty: diff });
+  }
+  let me = await getApi('/api/club/me', ana.token);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.profile.tactics.totalSolved, 6);
+  assert.equal(me.body.profile.tactics.dailyStreak, 2);
+  assert.equal(me.body.profile.tactics.dailySolvedDays, 2);
+  assert.equal(me.body.profile.achievements.length, 14);
+  const tatico = me.body.profile.achievements.find(function (b) { return b.id === 'tatico-25'; });
+  assert.equal(tatico.unlocked, false);
+  assert.equal(tatico.progress.current, 6);
+  assert.equal(tatico.progress.target, 25);
+
+  // Rush: validação, recorde e ranking público
+  const badRush = await postApi('/api/tactics/submit', { token: ana.token, kind: 'rush', score: 50, solved: 0 });
+  assert.equal(badRush.status, 400);
+  assert.equal(badRush.body.code, 'pontuacao-invalida');
+  assert.equal((await postApi('/api/tactics/submit', { token: ana.token, kind: 'rush', score: -1, solved: 2 })).status, 400);
+  r = await postApi('/api/tactics/submit', { token: ana.token, kind: 'rush', score: 480, solved: 3 });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.newBest, true);
+  assert.equal(r.body.tactics.rushBest, 480);
+  assert.equal(r.body.tactics.totalSolved, 9);
+  assert.equal(r.body.tactics.rushRuns, 1);
+  r = await postApi('/api/tactics/submit', { token: ana.token, kind: 'rush', score: 320, solved: 2 });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.newBest, false);
+  assert.equal(r.body.tactics.rushBest, 480);
+  assert.equal(r.body.tactics.totalSolved, 11);
+
+  let tr = await getApi('/api/tactics/ranking');
+  assert.equal(tr.status, 200);
+  let row = tr.body.ranking.find(function (x) { return x.nickname === ana.nickname; });
+  assert.ok(row);
+  assert.equal(row.rushBest, 480);
+  assert.equal(row.totalSolved, 11);
+  assert.equal(row.dailyStreak, 2);
+  assert.equal(row.online, false);
+  assert.equal(tr.body.ranking.some(function (x) { return x.nickname === beto.nickname; }), false);
+  // ranking é público e ordenado por recorde no Rush
+  r = await postApi('/api/tactics/submit', { token: beto.token, kind: 'rush', score: 900, solved: 4 });
+  assert.equal(r.status, 200);
+  tr = await getApi('/api/tactics/ranking');
+  const idxA = tr.body.ranking.findIndex(function (x) { return x.nickname === ana.nickname; });
+  const idxB = tr.body.ranking.findIndex(function (x) { return x.nickname === beto.nickname; });
+  assert.ok(idxB >= 0 && idxA > idxB, 'Beto (900) fica à frente de Ana (480)');
+
+  // perfil público reflete tática, conquistas e relação de amizade
+  const pubAna = await getApi('/api/profile?nick=' + encodeURIComponent(ana.nickname), ana.token);
+  assert.equal(pubAna.status, 200);
+  assert.equal(pubAna.body.relation, 'self');
+  assert.equal(pubAna.body.profile.tactics.rushBest, 480);
+  assert.equal(pubAna.body.profile.tactics.totalSolved, 11);
+  assert.equal(pubAna.body.profile.achievements.length, 14);
+  const pubBetoAnon = await getApi('/api/profile?nick=' + encodeURIComponent(beto.nickname));
+  assert.equal(pubBetoAnon.body.relation, 'none');
+  assert.equal(pubBetoAnon.body.profile.tactics.rushBest, 900);
+
+  // pedido de amizade: outgoing para quem enviou, incoming para quem recebeu
+  const req = await postApi('/api/friends/request', { token: ana.token, nickname: beto.nickname });
+  assert.equal(req.status, 200);
+  const profBetoFromAna = await getApi('/api/profile?nick=' + encodeURIComponent(beto.nickname), ana.token);
+  assert.equal(profBetoFromAna.body.relation, 'outgoing');
+  const profAnaFromBeto = await getApi('/api/profile?nick=' + encodeURIComponent(ana.nickname), beto.token);
+  assert.equal(profAnaFromBeto.body.relation, 'incoming');
+  // token inválido no perfil não derruba a consulta pública
+  const profAnonWithBadToken = await getApi('/api/profile?nick=' + encodeURIComponent(ana.nickname), 'token-invalido');
+  assert.equal(profAnonWithBadToken.status, 200);
+  assert.equal(profAnonWithBadToken.body.relation, 'none');
+  const resp = await postApi('/api/friends/respond', { token: beto.token, nickname: ana.nickname, accept: true });
+  assert.equal(resp.status, 200);
+  const friendView = await getApi('/api/profile?nick=' + encodeURIComponent(beto.nickname), ana.token);
+  assert.equal(friendView.body.relation, 'friend');
+  assert.equal(friendView.body.profile.friendsCount, 1);
+});
+
+test('tática: contas antigas sem campo tactics são normalizadas ao carregar o servidor', async function () {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'damas-legacy-'));
+  const file = path.join(dir, 'accounts.json');
+  const legacy = {
+    users: {
+      velho: {
+        nickname: 'Velho', salt: 'x', hash: 'y', createdAt: 1, rating: 1320,
+        stats: { games: 3, wins: 2, losses: 1, draws: 0, currentStreak: 1, bestStreak: 2 },
+        history: [{ opponent: 'Alguém', result: 'win', at: 10, opponentKey: 'segredo' }],
+        friends: [], friendRequests: { incoming: {}, outgoing: {} }
+      }
+    },
+    sessions: {},
+    tournaments: {},
+    seasons: {},
+    counters: {}
+  };
+  fs.writeFileSync(file, JSON.stringify(legacy), 'utf8');
+  const port2 = 5300 + Math.floor(Math.random() * 400);
+  const proc2 = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { PORT: String(port2), ACCOUNTS_FILE: file }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  try {
+    let up = false;
+    for (let i = 0; i < 60 && !up; i++) {
+      try { up = (await fetch('http://127.0.0.1:' + port2 + '/health')).ok; }
+      catch (e) { await new Promise(function (r) { setTimeout(r, 80); }); }
+    }
+    assert.ok(up, 'servidor com conta antiga subiu');
+    const profile = await (await fetch('http://127.0.0.1:' + port2 + '/api/profile?nick=Velho')).json();
+    assert.equal(profile.ok, true);
+    assert.equal(profile.profile.rating, 1320);
+    assert.equal(profile.profile.tactics.totalSolved, 0);
+    assert.equal(profile.profile.tactics.rushBest, 0);
+    assert.equal(profile.profile.achievements.length, 14);
+    assert.equal(profile.profile.achievements.find(function (b) { return b.id === 'primeira-vitoria'; }).unlocked, true);
+    assert.equal(profile.history.length, 1);
+    assert.equal('opponentKey' in profile.history[0], false);
+  } finally {
+    try { proc2.kill(); } catch (e) {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {}
+  }
 });
