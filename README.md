@@ -92,6 +92,22 @@ O servidor é um único processo Node sem dependências. Opções prontas no rep
 
 As contas e o clube ficam no arquivo JSON apontado por `ACCOUNTS_FILE`. Em hospedagens com disco efêmero, monte um volume persistente para não perder os dados em reinícios/deploys.
 
+### Oracle Cloud Always Free (passo a passo)
+
+1. Crie uma conta em `cloud.oracle.com` (Always Free). Crie uma instância **VM.Standard.A1.Flex** (ou **VM.Standard.E2.1.Micro**) com **Ubuntu 22.04/24.04**; baixe ou cadastre uma chave SSH pública.
+2. Na VCN da instância, abra em **Security List → Ingress Rules**: TCP `80` e TCP `443` para `0.0.0.0/0` (a porta 22 já vem aberta para SSH).
+3. Do Windows (ou Linux), com o repositório atualizado, rode:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File deploy\deploy-oracle.ps1 -Ip SEU_IP_PUBLICO
+   # ou com domínio próprio:
+   powershell -ExecutionPolicy Bypass -File deploy\deploy-oracle.ps1 -Ip SEU_IP_PUBLICO -Domain damas.seudominio.com
+   ```
+   O script envia os arquivos versionados por `scp` e executa `deploy/install-ubuntu.sh`: instala Node 22, copia o site para `/opt/damas-brasil`, guarda contas em `/var/lib/damas-brasil/accounts.json`, cria o serviço systemd `damas-brasil`, instala o Caddy (HTTPS automático) e libera 80/443 no firewall da VM (iptables/ufw/firewalld).
+4. Sem domínio próprio, o endereço é `https://SEU_IP_PUBLICO.sslip.io` (HTTPS válido). Teste com `curl https://SEU_IP_PUBLICO.sslip.io/health`.
+5. Para atualizar depois: rode o mesmo `deploy-oracle.ps1` novamente (os dados em `/var/lib/damas-brasil` são preservados).
+
+Observação: a Oracle pode recolher instâncias Always Free consideradas ociosas (política de 7 dias com uso baixo de CPU/rede/memória). Se quiser reduzir esse risco, mantenha algum tráfego/uso leve na VM ou use a instância para outros serviços pequenos. Em contas Always Free, o tráfego de saída tem 10 TB/mês.
+
 ## Estrutura
 
 ```

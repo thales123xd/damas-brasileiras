@@ -105,8 +105,30 @@ EOF
 systemctl enable --now caddy
 systemctl reload caddy
 
+echo "==> Liberando TCP 80 e 443 no firewall da VM"
+# Oracle Cloud Ubuntu images trazem regras de iptables bloqueando 80/443 por padrão.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+  ufw allow 80/tcp || true
+  ufw allow 443/tcp || true
+fi
+if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  firewall-cmd --permanent --add-service=http || true
+  firewall-cmd --permanent --add-service=https || true
+  firewall-cmd --reload || true
+fi
+if command -v iptables >/dev/null 2>&1; then
+  iptables -C INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT || true
+  iptables -C INPUT -p tcp --dport 443 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT || true
+  if command -v netfilter-persistent >/dev/null 2>&1; then
+    netfilter-persistent save || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent >/dev/null 2>&1 || true
+    command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save || true
+  fi
+fi
+
 echo
 echo "Pronto! Endereço público: https://$DOMAIN"
 echo "Teste: curl -fsS https://$DOMAIN/health"
 echo "Abra as portas TCP 80 e 443 na rede/security list do provedor (na Oracle: VCN -> Security List -> Ingress Rules)."
-echo "Pronto! Acesse https://$DOMAIN no navegador e instale o site como aplicativo (PWA) se quiser jogar offline."
+echo "Acesse https://$DOMAIN no navegador e instale o site como aplicativo (PWA) se quiser jogar offline."
